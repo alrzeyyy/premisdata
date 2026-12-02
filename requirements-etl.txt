@@ -1,0 +1,6 @@
+# Local Big Data ETL, direct PostgreSQL loader, & testing dependencies
+# Excluded from Vercel serverless deploys via .vercelignore
+-r requirements.txt
+pyspark>=3.5.3,<4.0.0
+psycopg[binary,pool]>=3.2.3,<4.0.0
+pytest>=8.3.0,<9.0.0

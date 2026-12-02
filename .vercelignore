@@ -1,0 +1,15 @@
+# Exclude local secrets, Big Data ETL, raw files, and tests from Vercel serverless deploys
+.env
+.env.*
+.venv/
+data/
+pipeline/
+tests/
+pyproject.toml
+README.md
+requirements-etl.txt
+schema.sql
+*.jsonl
+__pycache__/
+.pytest_cache/
+spark-warehouse/
