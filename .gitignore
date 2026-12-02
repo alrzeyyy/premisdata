@@ -1,54 +1,41 @@
-# Secrets & local environment (NEVER commit real credentials)
-.env
-.env.*
-!.env.example
-*.pem
-*.key
-*.p12
-*.pfx
-id_rsa*
-credentials/
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
-# Python virtual environments, caches & packaging
-.venv/
-venv/
-env/
-ENV/
-__pycache__/
-*.py[cod]
-*$py.class
-*.egg-info/
-.eggs/
-build/
-dist/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-.coverage.*
-htmlcov/
-coverage.xml
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
 
-# Raw & intermediate Big Data / PySpark artifacts
-data/
-*.jsonl
-*.jsonl.tmp
-*.parquet
-spark-warehouse/
-metastore_db/
-derby.log
-*.log
+# testing
+/coverage
 
-# Vercel & Node local artifacts
-.vercel/
-node_modules/
+# next.js
+/.next/
+/out/
 
-# IDE / Editor & OS files
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
+# production
+/build
+
+# misc
 .DS_Store
-Thumbs.db
-Desktop.ini
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files (can opt-in for committing if needed)
+.env*
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
