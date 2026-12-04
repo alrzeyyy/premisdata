@@ -1,34 +1,31 @@
 import type { Metadata } from "next";
-import { JetBrains_Mono, Newsreader, Plus_Jakarta_Sans } from "next/font/google";
+import { Geist, Geist_Mono, Space_Grotesk } from "next/font/google";
 import "katex/dist/katex.min.css";
 import "./globals.css";
+import "./topic-ticker.css";
 
-const newsreader = Newsreader({
+const spaceGrotesk = Space_Grotesk({
   subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  style: ["normal", "italic"],
-  variable: "--font-newsreader",
+  variable: "--font-display",
   display: "swap",
 });
 
-const plusJakarta = Plus_Jakarta_Sans({
+const geist = Geist({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
-  variable: "--font-jakarta",
+  variable: "--font-geist",
   display: "swap",
 });
 
-const jetbrainsMono = JetBrains_Mono({
+const geistMono = Geist_Mono({
   subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  variable: "--font-jetbrains",
+  variable: "--font-geist-mono",
   display: "swap",
 });
 
 export const metadata: Metadata = {
-  title: "PREMISDATA: Research Index for Computer Science, Mathematics, and Statistics",
+  title: "Premisdata | Open research index",
   description:
-    "Track live arXiv RSS preprints and yearly trends across Computer Science, Mathematics, and Statistics with interactive charts, rendered math formulas, and one-click translation.",
+    "Find research papers and track publication trends in computer science, mathematics, and statistics.",
 };
 
 export default function RootLayout({
@@ -39,9 +36,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${newsreader.variable} ${plusJakarta.variable} ${jetbrainsMono.variable}`}
+      className={`${spaceGrotesk.variable} ${geist.variable} ${geistMono.variable}`}
     >
-      <body className="min-h-screen antialiased selection:bg-[#1f4be6]/15 selection:text-[#11161a]">
+      <body className="min-h-screen antialiased selection:bg-[#196449]/15 selection:text-[#152922]">
         {children}
       </body>
     </html>

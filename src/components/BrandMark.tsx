@@ -1,33 +1,28 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import Image from "next/image";
 import { domainLabel } from "@/lib/i18n";
 import { typesetMath } from "@/lib/katex";
 import type { DomainKey, UILang } from "@/lib/types";
 
-export function BrandEmblem() {
+export function BrandLogo() {
   return (
-    <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-[#11161a] text-white">
-      <svg viewBox="0 0 24 24" fill="none" className="h-[19px] w-[19px]">
-        <path
-          d="M6.5 7.5L17.5 8.5L12 18L6.5 7.5Z"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-          opacity="0.45"
-        />
-        <circle cx="6.5" cy="7.5" r="2.6" fill="var(--cs)" />
-        <circle cx="17.5" cy="8.5" r="2.2" fill="var(--physics)" />
-        <circle cx="12" cy="18" r="2.4" fill="var(--math)" />
-      </svg>
-    </span>
+    <Image
+      src="/premisdata.svg"
+      alt="Premisdata"
+      width={161}
+      height={34}
+      loading="eager"
+      className="block h-auto w-full"
+    />
   );
 }
 
 const DOMAIN_PILL_STYLES: Record<DomainKey, string> = {
-  cs: "bg-[#1f4be6]/11 text-[#1f4be6]",
-  math: "bg-[#b8610a]/12 text-[#b8610a]",
-  stat: "bg-[#0b7a67]/11 text-[#0b7a67]",
+  cs: "bg-[#196449]/11 text-[#196449]",
+  math: "bg-[#9a4d24]/12 text-[#9a4d24]",
+  stat: "bg-[#276c79]/11 text-[#276c79]",
 };
 
 export function DomainPill({
@@ -43,7 +38,7 @@ export function DomainPill({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-[7px] rounded-full px-2.5 py-1 font-mono text-[11px] font-semibold tracking-[0.05em] ${DOMAIN_PILL_STYLES[domain]}`}
+      className={`inline-flex items-center gap-[7px] rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold tracking-[0.05em] ${DOMAIN_PILL_STYLES[domain]}`}
     >
       {withShape && domain === "cs" && (
         <i className="inline-block h-[7px] w-[7px] rounded-full bg-current" aria-hidden="true" />
@@ -69,12 +64,14 @@ export function MathText({
   text,
   highlightedSnippet,
   className = "",
+  id,
   dir,
   as = "span",
 }: {
   text?: string;
   highlightedSnippet?: string;
   className?: string;
+  id?: string;
   dir?: "rtl" | "ltr";
   as?: "span" | "p" | "h2" | "h3";
 }) {
@@ -104,6 +101,7 @@ export function MathText({
     <Tag
       ref={ref as React.RefObject<never>}
       className={className}
+      id={id}
       dir={dir}
     />
   );

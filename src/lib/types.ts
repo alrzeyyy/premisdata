@@ -114,6 +114,11 @@ export interface PaginationMeta {
   total_pages: number;
 }
 
+export interface ArchiveSearchResponse {
+  papers: PaperItem[];
+  pagination: PaginationMeta;
+}
+
 export interface PaperSearchResponse {
   query: string;
   search_mode: "browse" | "fts" | "fallback_ilike";
@@ -142,17 +147,17 @@ export interface TranslateResponse {
 }
 
 export const SERIES_PALETTE = [
-  "#1f4be6",
-  "#0b7a67",
-  "#b8610a",
+  "#196449",
+  "#276c79",
+  "#9a4d24",
   "#c83e4d",
   "#0284c7",
   "#5b7c1a",
 ] as const;
 
 export const DOMAIN_COLORS: Record<DomainFilter, string> = {
-  all: "#11161a",
-  cs: "#1f4be6",
-  math: "#b8610a",
-  stat: "#0b7a67",
+  all: "#152922",
+  cs: "#196449",
+  math: "#9a4d24",
+  stat: "#276c79",
 };

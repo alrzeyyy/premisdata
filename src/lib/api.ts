@@ -1,4 +1,5 @@
 import type {
+  ArchiveSearchResponse,
   AuthorItem,
   AuthorsResponse,
   CategoriesResponse,
@@ -66,6 +67,10 @@ export function getArxivRss(
   return fetchJson<ArxivRssResponse>(`/api/arxiv/rss?${params}`, {
     signal: opts.signal,
   });
+}
+
+export function searchArxivArchive(params: string, signal: AbortSignal) {
+  return fetchJson<ArchiveSearchResponse>(`/api/arxiv/archive?${params}`, { signal });
 }
 
 export function getArxivYearly(opts: {

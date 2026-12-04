@@ -1,9 +1,10 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SubcategoriesRangeResponse } from "@/lib/api";
-import { getSubcategoriesByDomain } from "@/lib/arxiv-categories";
-import { I18N, domainLabel, formatDate, formatMessage, formatNumber, getLocale } from "@/lib/i18n";
+import { ARXIV_SUBCATEGORIES, getSubcategoriesByDomain } from "@/lib/arxiv-categories";
+import { SubfieldGuide } from "./SubfieldGuide";
+import { I18N, domainLabel, formatDate, formatNumber, getLocale } from "@/lib/i18n";
 import {
   DOMAIN_COLORS,
   SERIES_PALETTE,
@@ -16,6 +17,8 @@ import {
   type UILang,
   type WeeklyTrendsResponse,
 } from "@/lib/types";
+
+const chartModes = ["spline", "stream", "bar"] as const satisfies readonly ChartType[];
 
 const YEAR_OPTIONS = [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026];
 const MONTH_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -73,61 +76,16 @@ function buildRibbonPath(topPts: { x: number; y: number }[], botPts: { x: number
   return `${top} ${bot} Z`;
 }
 
-function InfoTip({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-
-  return (
-    <span
-      className="relative inline-flex items-center"
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
-    >
-      <span
-        role="button"
-        tabIndex={0}
-        aria-label={text}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((v) => !v);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            e.stopPropagation();
-            setOpen((v) => !v);
-          }
-        }}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
-        className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-[#11161a]/20 bg-white font-mono text-[10px] leading-none font-bold text-[#5a6670] transition-colors hover:border-[#1f4be6] hover:text-[#1f4be6]"
-      >
-        i
-      </span>
-      {open && (
-        <span
-          role="tooltip"
-          className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-2 w-56 -translate-x-1/2 rounded-xl border border-[#11161a]/12 bg-[#11161a] px-3 py-2 text-[11.5px] leading-[1.45] font-normal text-white normal-case shadow-[var(--shadow-md)]"
-        >
-          {text}
-        </span>
-      )}
-    </span>
-  );
+function periodChange(previous: number | undefined, current: number | undefined) {
+  return previous && current !== undefined ? (current - previous) / previous : null;
 }
 
-function buildVelocitySparkline(values: number[], width = 104, height = 30): string {
-  if (!values.length) return "";
-  if (values.length === 1) return `M 2 ${height / 2} L ${width - 2} ${height / 2}`;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = Math.max(1, max - min);
-  return values
-    .map((v, i) => {
-      const x = 3 + (i / (values.length - 1)) * (width - 6);
-      const y = height - 4 - ((v - min) / span) * (height - 8);
-      return `${i === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`;
-    })
-    .join(" ");
+function momentumTone(change: number | null) {
+  if (change === null || Math.abs(change) < 0.0005) return "bg-[#edf0e9] text-ink-muted";
+  if (change < -0.2) return "bg-[#9a4d24] text-white";
+  if (change < 0) return "bg-[#f6ddca] text-[#713819]";
+  if (change >= 0.2) return "bg-[#196449] text-white";
+  return "bg-[#d6ecdc] text-[#174f3b]";
 }
 
 function normalizeByDomainTotals(
@@ -226,25 +184,32 @@ export function TrendsSuite({
   onSearchTopic: (kw: string) => void;
 }) {
   const dict = I18N[lang];
+  const chartModeLabels = [dict.charts.modeSpline, dict.charts.modeStream, dict.charts.modeBar];
+  const chartModeIndex = chartModes.indexOf(chartType);
 
   // Hover states for interactive charts
-  const [hoveredWeek, setHoveredWeek] = useState<number | null>(null);
+  const [hoveredPeriod, setHoveredPeriod] = useState<string | null>(null);
+  const [momentumCell, setMomentumCell] = useState<{ field: DomainFilter; period: string } | null>(null);
+  const [selectedPeriod, setSelectedPeriod] = useState<string | null>(null);
+  const [timelineWidth, setTimelineWidth] = useState(920);
   const [hoveredLegend, setHoveredLegend] = useState<string | null>(null);
   const [hoveredSlice, setHoveredSlice] = useState<string | null>(null);
 
   const timelineStageRef = useRef<HTMLDivElement | null>(null);
+  const chartGesture = useRef<{ pointerId: number; x: number; y: number; inspect: boolean; switched: boolean } | null>(null);
+  const chartWheel = useRef({ lastAt: -Infinity, distance: 0, switched: false });
   const timelineSvgRef = useRef<SVGSVGElement | null>(null);
   const catCarouselRef = useRef<HTMLDivElement | null>(null);
 
   const scopePills: { key: DomainFilter; label: string; count: number; dotClass?: string }[] = [
     { key: "all", label: dict.scope.all, count: scopePeriodTotals.all },
-    { key: "cs", label: dict.domains.cs, count: scopePeriodTotals.cs, dotClass: "bg-[#1f4be6]" },
-    { key: "math", label: dict.domains.math, count: scopePeriodTotals.math, dotClass: "bg-[#b8610a]" },
+    { key: "cs", label: dict.domains.cs, count: scopePeriodTotals.cs, dotClass: "bg-[#196449]" },
+    { key: "math", label: dict.domains.math, count: scopePeriodTotals.math, dotClass: "bg-[#9a4d24]" },
     {
       key: "stat",
       label: dict.domains.stat,
       count: scopePeriodTotals.stat,
-      dotClass: "bg-[#0b7a67]",
+      dotClass: "bg-[#276c79]",
     },
   ];
 
@@ -261,9 +226,26 @@ export function TrendsSuite({
     [rawSeries, lang]
   );
 
-  const W = 920;
-  const H = 330;
-  const pad = { top: 24, right: 26, bottom: 42, left: 46 };
+  useEffect(() => {
+    const stage = timelineStageRef.current;
+    if (!stage) return;
+    const observer = new ResizeObserver(([entry]) => {
+      setTimelineWidth(Math.max(240, Math.floor(entry.contentRect.width)));
+    });
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, []);
+
+  const W = timelineWidth;
+  const H = W < 520 ? 230 : 330;
+  const pad = { top: 20, right: 27, bottom: 36, left: W < 520 ? 56 : 66 };
+  const periodIndex = weeks.indexOf(hoveredPeriod ?? selectedPeriod ?? "");
+  const hoveredWeek = periodIndex < 0 ? null : periodIndex;
+  const labelCount = Math.min(weeks.length, 10, Math.max(2, Math.floor((W - pad.left - pad.right) / 62) + 1));
+  const xTicks = new Set(Array.from(
+    { length: labelCount },
+    (_, index) => labelCount <= 1 ? 0 : Math.round(index * (weeks.length - 1) / (labelCount - 1)),
+  ));
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
   const baseY = pad.top + plotH;
@@ -283,8 +265,16 @@ export function TrendsSuite({
     return Math.ceil(rawPeak / 4) * 4;
   }, [weeks, series, isStream]);
 
-  const xFor = (i: number) =>
-    weeks.length <= 1 ? pad.left + plotW / 2 : pad.left + (i / (weeks.length - 1)) * plotW;
+  const barSlotW = plotW / Math.max(1, weeks.length);
+  const groupW = Math.min(66, barSlotW * 0.72);
+  const barGap = Math.min(4, groupW * 0.12);
+  const singleW = (groupW - barGap * (series.length - 1)) / Math.max(1, series.length);
+  const xFor = (i: number) => {
+    if (isBar) return pad.left + (i + 0.5) * barSlotW;
+    return weeks.length <= 1 ? pad.left + plotW / 2 : pad.left + (i / (weeks.length - 1)) * plotW;
+  };
+  const barX = (period: number, seriesIndex: number) =>
+    xFor(period) - groupW / 2 + seriesIndex * (singleW + barGap);
   const yFor = (v: number) => baseY - (v / yMax) * plotH;
 
   const activeFocusSeries = isolatedSeries ?? hoveredLegend;
@@ -309,7 +299,7 @@ export function TrendsSuite({
   // Build marker coordinates for crosshair
   const markerCoords = useMemo(() => {
     const map: { x: number; y: number; color: string; key: string }[][] = weeks.map(() => []);
-    if (!weeks.length || !series.length) return map;
+    if (isBar || !weeks.length || !series.length) return map;
 
     if (isStream) {
       const acc = weeks.map(() => 0);
@@ -318,21 +308,6 @@ export function TrendsSuite({
           const nextVal = acc[wi] + (s.values[wi] || 0);
           acc[wi] = nextVal;
           map[wi].push({ x: xFor(wi), y: yFor(nextVal), color: s.color, key: s.key });
-        });
-      });
-    } else if (isBar) {
-      const groupW = Math.min(64, (plotW / Math.max(1, weeks.length)) * 0.72);
-      const barGap = 3;
-      const singleW = Math.max(5, (groupW - barGap * (series.length - 1)) / series.length);
-      series.forEach((s, sIdx) => {
-        weeks.forEach((_, wi) => {
-          const bx = xFor(wi) - groupW / 2 + sIdx * (singleW + barGap);
-          map[wi].push({
-            x: bx + singleW / 2,
-            y: yFor(s.values[wi] || 0),
-            color: s.color,
-            key: s.key,
-          });
         });
       });
     } else {
@@ -349,7 +324,7 @@ export function TrendsSuite({
     }
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [weeks, series, isStream, isBar, yMax]);
+  }, [weeks, series, isStream, isBar, yMax, plotW, plotH]);
 
   // 2. Category Balance Geometry (normalized to Publication timeline totals when ready)
   const catItems = useMemo(() => {
@@ -362,14 +337,16 @@ export function TrendsSuite({
     return categoriesData?.items ?? [];
   }, [subcategoriesRange, categoriesData, scopePeriodTotals]);
 
-  const totalCats = Math.max(1, catItems.reduce((sum, c) => sum + c.paper_count, 0));
+  const totalCats = catItems.reduce((sum, c) => sum + c.paper_count, 0);
+  const categoryDenominator = Math.max(1, totalCats);
 
   const slices = catItems.map((c, idx) => {
-    const rawPct = (c.paper_count / totalCats) * 100;
+    const rawPct = (c.paper_count / categoryDenominator) * 100;
     const pctLabel = rawPct > 0 && rawPct < 1 ? rawPct.toFixed(1) : String(Math.round(rawPct));
+    const category = ARXIV_SUBCATEGORIES.find(({ code }) => code === c.primary_category);
     return {
       key: c.primary_category,
-      label: c.primary_category,
+      label: (lang === "id" ? category?.nameId : category?.nameEn) ?? c.primary_category,
       count: c.paper_count,
       pct: pctLabel,
       color: SERIES_PALETTE[idx % SERIES_PALETTE.length],
@@ -379,128 +356,104 @@ export function TrendsSuite({
 
   const activeSliceObj = hoveredSlice ? slices.find((s) => s.key === hoveredSlice) : null;
 
-  // 3. Growth & Velocity Metrics (100% derived from Publication timeline)
-  const velocityMetrics = useMemo(() => {
-    if (!weeks.length || !series.length) {
-      return {
-        overallChangePct: null as number | null,
-        avgPerPeriod: 0,
-        peakLabel: "-",
-        peakCount: 0,
-        rows: [] as {
-          domain: "cs" | "math" | "stat";
-          label: string;
-          color: string;
-          values: number[];
-          total: number;
-          avg: number;
-          changePct: number | null;
-          peakLabel: string;
-          peakVal: number;
-        }[],
-      };
-    }
+  const periodTotals = weeks.map((_, index) =>
+    series.reduce((total, row) => total + (row.values[index] ?? 0), 0)
+  );
+  const peakIndex = periodTotals.indexOf(Math.max(...periodTotals));
+  const avgPerPeriod = periodTotals.length
+    ? Math.round(periodTotals.reduce((sum, total) => sum + total, 0) / periodTotals.length)
+    : 0;
+  const rangeChange = weeks.length > 1 ? periodChange(periodTotals[0], periodTotals.at(-1)) : null;
+  const momentumRow = series.find((row) => row.domain === momentumCell?.field) ?? series[0];
+  const chosenIndex = momentumCell && momentumRow?.domain === momentumCell.field ? weeks.indexOf(momentumCell.period) : -1;
+  const momentumIndex = chosenIndex >= 0 ? chosenIndex : weeks.length - 1;
+  const momentumPeriod = weeks[momentumIndex];
+  const momentumValues = momentumRow?.values;
+  const isId = lang === "id";
+  const percent = new Intl.NumberFormat(getLocale(lang), {
+    style: "percent",
+    maximumFractionDigits: 1,
+    signDisplay: "exceptZero",
+  });
+  const labelPeriod = (period: string) => formatTimelinePeriod(period, lang);
 
-    const periodTotals = weeks.map((_, wi) =>
-      series.reduce((sum, s) => sum + (s.values[wi] || 0), 0)
-    );
-    const grandTotal = periodTotals.reduce((a, b) => a + b, 0);
-    const avgPerPeriod = Math.round(grandTotal / weeks.length);
+  const tooltipX = hoveredWeek === null ? 0 : xFor(hoveredWeek);
+  const tooltipLeft = Math.max(0, tooltipX > W / 2 ? tooltipX - 232 : Math.min(W - 215, tooltipX + 17));
 
-    let peakIdx = 0;
-    for (let i = 1; i < periodTotals.length; i++) {
-      if (periodTotals[i] > periodTotals[peakIdx]) peakIdx = i;
-    }
+  const stepChartMode = useCallback((direction: -1 | 1) => {
+    const nextIndex = (chartModeIndex + direction + chartModes.length) % chartModes.length;
+    setHoveredPeriod(null);
+    onChangeChartType(chartModes[nextIndex]);
+  }, [chartModeIndex, onChangeChartType]);
 
-    const firstTotal = periodTotals[0] || 0;
-    const lastTotal = periodTotals[periodTotals.length - 1] || 0;
-    const overallChangePct =
-      weeks.length > 1 && firstTotal > 0
-        ? ((lastTotal - firstTotal) / firstTotal) * 100
-        : null;
+  useEffect(() => {
+    const stage = timelineStageRef.current;
+    if (!stage) return;
 
-    const rows = series.map((s) => {
-      const total = s.values.reduce((a, b) => a + b, 0);
-      const avg = Math.round(total / Math.max(1, s.values.length));
-      const firstVal = s.values[0] || 0;
-      const lastVal = s.values[s.values.length - 1] || 0;
-      const changePct =
-        s.values.length > 1 && firstVal > 0 ? ((lastVal - firstVal) / firstVal) * 100 : null;
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || (!event.shiftKey && Math.abs(event.deltaX) <= Math.abs(event.deltaY))) return;
+      const delta = event.deltaX || event.deltaY;
+      if (!delta) return;
+      event.preventDefault();
 
-      let sPeakIdx = 0;
-      for (let i = 1; i < s.values.length; i++) {
-        if ((s.values[i] || 0) > (s.values[sPeakIdx] || 0)) sPeakIdx = i;
+      const gesture = chartWheel.current;
+      if (event.timeStamp - gesture.lastAt > 180) {
+        gesture.distance = 0;
+        gesture.switched = false;
       }
+      gesture.lastAt = event.timeStamp;
+      if (gesture.switched) return;
 
-      return {
-        domain: s.domain,
-        label: s.displayLabel,
-        color: s.color,
-        values: s.values,
-        total,
-        avg,
-        changePct,
-        peakLabel: formatTimelinePeriod(weeks[sPeakIdx], lang),
-        peakVal: s.values[sPeakIdx] || 0,
-      };
-    });
-
-    return {
-      overallChangePct,
-      avgPerPeriod,
-      peakLabel: formatTimelinePeriod(weeks[peakIdx], lang),
-      peakCount: periodTotals[peakIdx] || 0,
-      rows,
+      gesture.distance += delta * (event.deltaMode === 0 ? 1 : 40);
+      if (Math.abs(gesture.distance) >= 36) {
+        gesture.switched = true;
+        stepChartMode(gesture.distance > 0 ? 1 : -1);
+      }
     };
-  }, [weeks, series, lang]);
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+  }, [stepChartMode]);
 
-  // Timeline tooltip positioning
-  const timelineTooltipStyle = useMemo(() => {
-    if (hoveredWeek === null || !timelineStageRef.current || !timelineSvgRef.current) {
-      return { transform: "translate3d(0px, 6px, 0)" };
-    }
-    const stageW = timelineStageRef.current.clientWidth || 700;
-    const svgRect = timelineSvgRef.current.getBoundingClientRect();
-    const pxX = (xFor(hoveredWeek) / W) * svgRect.width;
-    const ttW = 215;
-    const left =
-      pxX > stageW * 0.56 ? Math.max(10, pxX - ttW - 18) : Math.min(stageW - ttW - 10, pxX + 18);
-    return { transform: `translate3d(${Math.round(left)}px, 6px, 0)` };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hoveredWeek, weeks.length]);
+  const periodAt = (clientX: number) => {
+    const rect = timelineSvgRef.current?.getBoundingClientRect();
+    if (!rect?.width || !weeks.length) return null;
+    const ratio = (((clientX - rect.left) / rect.width) * W - pad.left) / plotW;
+    const position = Math.min(1, Math.max(0, ratio));
+    const index = isBar
+      ? Math.min(weeks.length - 1, Math.floor(position * weeks.length))
+      : Math.round(position * (weeks.length - 1));
+    return weeks[index];
+  };
 
   return (
-    <section id="trends" className="border-b border-[#11161a]/10 py-[clamp(64px,8vw,108px)]">
+    <section id="trends" className="bg-white border-b border-[#152922]/10 py-[clamp(48px,6vw,86px)]">
       <div className="mx-auto w-full max-w-[1320px] px-[clamp(16px,3vw,40px)]">
         {/* Header & KPIs */}
         <div className="mb-7 flex flex-wrap items-end justify-between gap-6">
           <div>
-            <span className="mb-2 inline-block font-mono text-[11px] font-semibold tracking-[0.12em] text-[#1f4be6] uppercase">
-              {dict.trends.kicker}
-            </span>
-            <h2 className="m-0 font-serif text-[clamp(1.9rem,1.2rem+2vw,3rem)] leading-[1.1] font-normal tracking-[-0.025em] text-balance text-[#11161a]">
+            <h2 className="m-0 font-heading text-[clamp(2.25rem,1.6rem+2.6vw,3.8rem)] leading-[1.1] font-normal tracking-[-0.025em] text-balance text-[#152922]">
               {dict.trends.title}
             </h2>
-            <p className="mt-2.5 mb-0 max-w-[60ch] text-[15px] text-pretty text-[#3f4b54]">
+            <p className="mt-2.5 mb-0 max-w-[60ch] text-[15px] text-pretty text-[#344b42]">
               {dict.trends.subtitle}
             </p>
           </div>
 
           <div className="flex flex-wrap gap-2.5">
-            <div className="flex flex-col rounded-2xl border border-[#11161a]/10 bg-white px-4 py-2.5 shadow-[var(--shadow-sm)]">
-              <span className="font-mono text-[10.5px] font-semibold tracking-[0.06em] text-[#5a6670] uppercase">
+            <div className="flex flex-col rounded-2xl border border-[#152922]/10 bg-white px-4 py-2.5 shadow-[var(--shadow-sm)]">
+              <span className="font-mono text-[10.5px] font-semibold tracking-[0.06em] text-[#4c6259] uppercase">
                 Total ({periodRangeTag})
               </span>
-              <strong className="tabular font-serif text-[1.45rem] leading-tight font-medium text-[#11161a]">
+              <strong className="tabular font-heading text-[1.85rem] leading-tight font-medium text-[#152922]">
                 {formatNumber(dynamicPeriodTotal, lang)}
               </strong>
             </div>
 
-            <div className="flex flex-col rounded-2xl border border-[#11161a]/10 bg-white px-4 py-2.5 shadow-[var(--shadow-sm)]">
-              <span className="font-mono text-[10.5px] font-semibold tracking-[0.06em] text-[#5a6670] uppercase">
+            <div className="flex flex-col rounded-2xl border border-[#152922]/10 bg-white px-4 py-2.5 shadow-[var(--shadow-sm)]">
+              <span className="font-mono text-[10.5px] font-semibold tracking-[0.06em] text-[#4c6259] uppercase">
                 {dict.trends.kpiCats} ({domain === "all" ? dict.scope.all : domain.toUpperCase()})
               </span>
-              <strong className="tabular font-serif text-[1.45rem] leading-tight font-medium text-[#11161a]">
+              <strong className="tabular font-heading text-[1.85rem] leading-tight font-medium text-[#152922]">
                 {formatNumber(dynamicSubfieldCount, lang)}
               </strong>
             </div>
@@ -511,16 +464,16 @@ export function TrendsSuite({
                 const kw = dynamicTopConcept?.keyword;
                 if (kw) onSearchTopic(kw);
               }}
-              className="flex cursor-pointer flex-col rounded-2xl border border-[#11161a]/10 bg-white px-4 py-2.5 text-left shadow-[var(--shadow-sm)] transition-all hover:-translate-y-0.5 hover:border-[#1f4be6]"
+              className="flex cursor-pointer flex-col rounded-2xl border border-[#152922]/10 bg-white px-4 py-2.5 text-left shadow-[var(--shadow-sm)] transition-all hover:-translate-y-0.5 hover:border-[#196449]"
             >
-              <span className="font-mono text-[10.5px] font-semibold tracking-[0.06em] text-[#5a6670] uppercase">
+              <span className="font-mono text-[10.5px] font-semibold tracking-[0.06em] text-[#4c6259] uppercase">
                 {dict.trends.kpiTopTopic}
               </span>
-              <strong className="font-serif text-[1.35rem] leading-tight font-medium text-[#1f4be6]">
+              <strong className="font-heading text-[1.35rem] leading-tight font-medium text-[#196449]">
                 {dynamicTopConcept?.keyword ?? "..."}
               </strong>
               {dynamicTopConcept && (
-                <small className="tabular font-mono text-[10.5px] text-[#5a6670]">
+                <small className="tabular font-mono text-[10.5px] text-[#4c6259]">
                   {formatNumber(dynamicTopConcept.doc_freq, lang)} {dict.common.papersUnit} ·{" "}
                   {formatNumber(dynamicTopConcept.mention_count, lang)} {dict.common.mentionsUnit}
                 </small>
@@ -545,19 +498,19 @@ export function TrendsSuite({
                   role="tab"
                   aria-selected={active}
                   onClick={() => onSelectDomain(p.key)}
-                  className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-4 py-2 text-[13px] font-semibold transition-all ${
+                  className={`inline-flex cursor-pointer items-center gap-2 rounded-md border px-4 py-2 text-[13px] font-semibold transition-all ${
                     active
-                      ? "border-[#11161a] bg-[#11161a] text-white shadow-[var(--shadow-sm)]"
-                      : "border-[#11161a]/12 bg-white text-[#3f4b54] hover:border-[#11161a]/30 hover:text-[#11161a]"
+                      ? "border-[#152922] bg-[#152922] text-white shadow-[var(--shadow-sm)]"
+                      : "border-[#152922]/12 bg-white text-[#344b42] hover:border-[#152922]/30 hover:text-[#152922]"
                   }`}
                 >
                   {p.dotClass && (
-                    <i className={`inline-block h-2 w-2 rounded-full ${p.dotClass}`} aria-hidden="true" />
+                    <i className={`inline-block h-2 w-2 rounded-md ${p.dotClass}`} aria-hidden="true" />
                   )}
                   <span>{p.label}</span>
                   <em
-                    className={`tabular rounded-full px-2 py-0.5 font-mono text-[11px] not-italic ${
-                      active ? "bg-white/15 text-white" : "bg-[#f4f5f1] text-[#5a6670]"
+                    className={`tabular rounded-md px-2 py-0.5 font-mono text-[11px] not-italic ${
+                      active ? "bg-white/15 text-white" : "bg-[#f1f4ee] text-[#4c6259]"
                     }`}
                   >
                     {formatNumber(p.count, lang)}
@@ -569,24 +522,21 @@ export function TrendsSuite({
         </div>
 
         {/* VIZ 1: FLUID PUBLICATION TIMELINE */}
-        <article className="mb-5 rounded-[22px] border border-[#11161a]/10 bg-white p-6 shadow-[var(--shadow-sm)]">
+        <article className="mb-5 min-w-0 rounded-[8px] border border-ink/12 bg-white p-3 sm:p-6 shadow-[var(--shadow-sm)]">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-4">
             <div>
-              <span className="mb-1 inline-block font-mono text-[11px] font-semibold tracking-[0.12em] text-[#1f4be6] uppercase">
-                {dict.charts.timelineKicker}
-              </span>
-              <h3 className="m-0 font-serif text-[1.45rem] font-normal text-[#11161a]">
+              <h3 className="m-0 font-heading text-[1.85rem] font-normal text-[#152922]">
                 {granularity === "month"
                   ? `${dict.charts.timelineMonthly} (${monthYear})`
                   : `${dict.charts.timelineDomains} (${startYear}–${endYear})`}
               </h3>
-              <p className="mt-1 mb-0 text-[13px] text-[#5a6670]">{dict.charts.timelineHint}</p>
+              <p className="mt-1 mb-0 text-[13px] text-[#4c6259]">{dict.charts.timelineHint}</p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               {/* Granularity Toggle: Yearly | Monthly */}
               <div
-                className="inline-flex rounded-full border border-[#11161a]/10 bg-[#f4f5f1] p-[3px]"
+                className="inline-flex rounded-md border border-[#152922]/10 bg-[#f1f4ee] p-[3px]"
                 role="group"
                 aria-label="Timeline granularity"
               >
@@ -595,10 +545,10 @@ export function TrendsSuite({
                     key={g}
                     type="button"
                     onClick={() => onChangeGranularity(g)}
-                    className={`cursor-pointer rounded-full px-3 py-1 text-[12px] font-semibold transition-all ${
+                    className={`cursor-pointer rounded-md px-3 py-1 text-[12px] font-semibold transition-all ${
                       granularity === g
-                        ? "bg-white text-[#11161a] shadow-xs"
-                        : "bg-transparent text-[#5a6670] hover:text-[#11161a]"
+                        ? "bg-white text-[#152922] shadow-xs"
+                        : "bg-transparent text-[#4c6259] hover:text-[#152922]"
                     }`}
                   >
                     {g === "year" ? dict.charts.granularityYear : dict.charts.granularityMonth}
@@ -608,7 +558,7 @@ export function TrendsSuite({
 
               {/* Dynamic Range Picker */}
               {granularity === "year" ? (
-                <div className="inline-flex items-center gap-1.5 rounded-full border border-[#11161a]/12 bg-[#f4f5f1] px-2.5 py-1">
+                <div className="inline-flex items-center gap-1.5 rounded-md border border-[#152922]/12 bg-[#f1f4ee] px-2.5 py-1">
                   <select
                     value={startYear}
                     onChange={(e) => {
@@ -616,7 +566,7 @@ export function TrendsSuite({
                       onChangeYearRange(nextStart, Math.max(nextStart, endYear));
                     }}
                     aria-label="Start year"
-                    className="tabular cursor-pointer border-none bg-transparent font-mono text-[12px] font-semibold text-[#11161a] focus:outline-none"
+                    className="tabular cursor-pointer border-none bg-transparent font-mono text-[12px] font-semibold text-[#152922] focus:outline-none"
                   >
                     {YEAR_OPTIONS.map((y) => (
                       <option key={y} value={y}>
@@ -624,7 +574,7 @@ export function TrendsSuite({
                       </option>
                     ))}
                   </select>
-                  <span className="font-mono text-[11px] text-[#5a6670]">
+                  <span className="font-mono text-[11px] text-[#4c6259]">
                     {dict.charts.rangeTo}
                   </span>
                   <select
@@ -634,7 +584,7 @@ export function TrendsSuite({
                       onChangeYearRange(Math.min(startYear, nextEnd), nextEnd);
                     }}
                     aria-label="End year"
-                    className="tabular cursor-pointer border-none bg-transparent font-mono text-[12px] font-semibold text-[#11161a] focus:outline-none"
+                    className="tabular cursor-pointer border-none bg-transparent font-mono text-[12px] font-semibold text-[#152922] focus:outline-none"
                   >
                     {YEAR_OPTIONS.map((y) => (
                       <option key={y} value={y}>
@@ -644,12 +594,12 @@ export function TrendsSuite({
                   </select>
                 </div>
               ) : (
-                <div className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-[#11161a]/12 bg-[#f4f5f1] px-2.5 py-1">
+                <div className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-[#152922]/12 bg-[#f1f4ee] px-2.5 py-1">
                   <select
                     value={monthYear}
                     onChange={(e) => onChangeMonthYear(Number(e.target.value))}
                     aria-label="Year for monthly view"
-                    className="tabular cursor-pointer border-none bg-transparent pr-1 font-mono text-[12px] font-semibold text-[#1f4be6] focus:outline-none"
+                    className="tabular cursor-pointer border-none bg-transparent pr-1 font-mono text-[12px] font-semibold text-[#196449] focus:outline-none"
                   >
                     {YEAR_OPTIONS.map((y) => (
                       <option key={y} value={y}>
@@ -657,7 +607,7 @@ export function TrendsSuite({
                       </option>
                     ))}
                   </select>
-                  <span className="text-[#11161a]/20" aria-hidden="true">
+                  <span className="text-[#152922]/20" aria-hidden="true">
                     |
                   </span>
                   <select
@@ -667,7 +617,7 @@ export function TrendsSuite({
                       onChangeMonthRange(nextStart, Math.max(nextStart, endMonth));
                     }}
                     aria-label="Start month"
-                    className="cursor-pointer border-none bg-transparent font-mono text-[12px] font-semibold text-[#11161a] focus:outline-none"
+                    className="cursor-pointer border-none bg-transparent font-mono text-[12px] font-semibold text-[#152922] focus:outline-none"
                   >
                     {MONTH_OPTIONS.map((m) => (
                       <option key={m} value={m}>
@@ -675,7 +625,7 @@ export function TrendsSuite({
                       </option>
                     ))}
                   </select>
-                  <span className="font-mono text-[11px] text-[#5a6670]">
+                  <span className="font-mono text-[11px] text-[#4c6259]">
                     {dict.charts.rangeTo}
                   </span>
                   <select
@@ -685,7 +635,7 @@ export function TrendsSuite({
                       onChangeMonthRange(Math.min(startMonth, nextEnd), nextEnd);
                     }}
                     aria-label="End month"
-                    className="cursor-pointer border-none bg-transparent font-mono text-[12px] font-semibold text-[#11161a] focus:outline-none"
+                    className="cursor-pointer border-none bg-transparent font-mono text-[12px] font-semibold text-[#152922] focus:outline-none"
                   >
                     {MONTH_OPTIONS.map((m) => (
                       <option key={m} value={m}>
@@ -696,44 +646,71 @@ export function TrendsSuite({
                 </div>
               )}
 
-              <div
-                className="inline-flex rounded-full border border-[#11161a]/10 bg-[#f4f5f1] p-[3px]"
-                role="group"
-                aria-label="Chart style"
-              >
-                {(["spline", "stream", "bar"] as ChartType[]).map((ct) => (
-                  <button
-                    key={ct}
-                    type="button"
-                    onClick={() => onChangeChartType(ct)}
-                    className={`cursor-pointer rounded-full px-3 py-1 text-[12px] font-semibold transition-all ${
-                      chartType === ct
-                        ? "bg-white text-[#11161a] shadow-xs"
-                        : "bg-transparent text-[#5a6670] hover:text-[#11161a]"
-                    }`}
-                  >
-                    {ct === "spline"
-                      ? dict.charts.modeSpline
-                      : ct === "stream"
-                      ? dict.charts.modeStream
-                      : dict.charts.modeBar}
-                  </button>
-                ))}
-              </div>
+
             </div>
           </div>
 
-          <div ref={timelineStageRef} className="relative w-full">
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-ink-muted">
+            <span id="chart-swipe-hint">{lang === "id" ? "Geser grafik ke kiri atau kanan" : "Swipe the chart left or right"}</span>
+            <span role="status" className="font-semibold text-accent">{chartModeLabels[chartModeIndex]}</span>
+          </div>
+
+          <div
+            ref={timelineStageRef}
+            tabIndex={0}
+            role="group"
+            aria-label={lang === "id" ? "Jenis grafik" : "Chart style"}
+            aria-describedby="chart-swipe-hint"
+            onKeyDown={(event) => {
+              if (event.target !== event.currentTarget || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+              event.preventDefault();
+              stepChartMode(event.key === "ArrowRight" ? 1 : -1);
+            }}
+            onPointerDown={(event) => {
+              if (!event.isPrimary || event.button !== 0) return;
+              const inspect = event.target instanceof Element && event.target.hasAttribute("data-chart-plot");
+              chartGesture.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, inspect, switched: false };
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerMove={(event) => {
+              const start = chartGesture.current;
+              if (!start || start.switched || start.pointerId !== event.pointerId) return;
+              const dx = event.clientX - start.x;
+              const dy = event.clientY - start.y;
+              if (Math.abs(dx) >= 24 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                start.switched = true;
+                stepChartMode(dx < 0 ? 1 : -1);
+              }
+            }}
+            onPointerUp={(event) => {
+              const start = chartGesture.current;
+              if (!start || start.pointerId !== event.pointerId) return;
+              chartGesture.current = null;
+              const dx = event.clientX - start.x;
+              const dy = event.clientY - start.y;
+              if (start.switched) return;
+              if (Math.abs(dx) >= 24 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                stepChartMode(dx < 0 ? 1 : -1);
+              } else if (start.inspect && Math.hypot(dx, dy) <= 8) {
+                const period = periodAt(event.clientX);
+                setSelectedPeriod((previous) => previous === period ? null : period);
+              }
+            }}
+            onLostPointerCapture={(event) => {
+              if (chartGesture.current?.pointerId === event.pointerId) chartGesture.current = null;
+            }}
+            className="relative w-full cursor-grab touch-pan-y select-none rounded-sm active:cursor-grabbing"
+          >
             <svg
               ref={timelineSvgRef}
-              className="block h-auto w-full overflow-visible"
+              className="block h-auto w-full"
               viewBox={`0 0 ${W} ${H}`}
               preserveAspectRatio="xMidYMid meet"
               role="img"
-              aria-label="Weekly publication timeline chart"
+              aria-label={dict.charts.timelineLabel}
             >
               {!weeks.length || !series.length ? (
-                <text x={W / 2} y={H / 2} textAnchor="middle" fill="#5a6670" fontSize="13">
+                <text x={W / 2} y={H / 2} textAnchor="middle" fill="#4c6259" fontSize={W < 520 ? 10 : 13}>
                   {dict.common.noData}
                 </text>
               ) : (
@@ -762,6 +739,19 @@ export function TrendsSuite({
                     ))}
                   </defs>
 
+                  {isBar && hoveredWeek !== null && (
+                    <rect
+                      x={xFor(hoveredWeek) - barSlotW * 0.44}
+                      y={pad.top}
+                      width={barSlotW * 0.88}
+                      height={plotH}
+                      rx={Math.min(10, barSlotW * 0.12)}
+                      fill="#edf5ee"
+                      aria-hidden="true"
+                      pointerEvents="none"
+                    />
+                  )}
+
                   {/* Gridlines + Y ticks */}
                   {[0, 1, 2, 3, 4].map((i) => {
                     const val = Math.round((yMax / 4) * i);
@@ -773,15 +763,15 @@ export function TrendsSuite({
                           y1={y.toFixed(1)}
                           x2={W - pad.right}
                           y2={y.toFixed(1)}
-                          stroke={`rgba(17,22,26,${i === 0 ? "0.14" : "0.06"})`}
-                          strokeDasharray={i === 0 ? undefined : "3 5"}
+                          stroke={`rgba(21,41,34,${i === 0 ? "0.14" : "0.06"})`}
+                          strokeDasharray={i === 0 || isBar ? undefined : "3 5"}
                         />
                         <text
                           x={pad.left - 10}
                           y={(y + 4).toFixed(1)}
                           textAnchor="end"
-                          fill="#5a6670"
-                          fontSize="11"
+                          fill="#4c6259"
+                          fontSize={W < 520 ? 10 : 12}
                         >
                           {formatNumber(val, lang)}
                         </text>
@@ -791,16 +781,15 @@ export function TrendsSuite({
 
                   {/* X Axis labels */}
                   {weeks.map((w, i) => {
-                    const step = weeks.length > 10 ? Math.ceil(weeks.length / 7) : 1;
-                    if (i % step !== 0 && i !== weeks.length - 1) return null;
+                    if (!xTicks.has(i)) return null;
                     return (
                       <text
                         key={w}
                         x={xFor(i).toFixed(1)}
                         y={H - 14}
                         textAnchor="middle"
-                        fill="#5a6670"
-                        fontSize="11"
+                        fill="#4c6259"
+                        fontSize={W < 520 ? 10 : 12}
                       >
                         {formatTimelinePeriod(w, lang)}
                       </text>
@@ -842,21 +831,15 @@ export function TrendsSuite({
 
                   {isBar &&
                     (() => {
-                      const groupW = Math.min(64, (plotW / Math.max(1, weeks.length)) * 0.72);
-                      const barGap = 3;
-                      const singleW = Math.max(
-                        5,
-                        (groupW - barGap * (series.length - 1)) / series.length
-                      );
                       return series.map((s, sIdx) => {
                         const muted = activeFocusSeries && activeFocusSeries !== s.key;
                         return (
                           <g key={s.key} opacity={muted ? 0.14 : 1}>
                             {weeks.map((w, wi) => {
-                              const bx = xFor(wi) - groupW / 2 + sIdx * (singleW + barGap);
+                              const bx = barX(wi, sIdx);
                               const by = yFor(s.values[wi] || 0);
                               const bh = Math.max(0, baseY - by);
-                              const rx = Math.min(6, singleW / 2);
+                              const rx = Math.min(5, singleW / 2, bh / 2);
                               return (
                                 <rect
                                   key={w}
@@ -866,7 +849,7 @@ export function TrendsSuite({
                                   height={bh.toFixed(1)}
                                   rx={rx.toFixed(1)}
                                   fill={s.color}
-                                  fillOpacity="0.88"
+                                  fillOpacity={hoveredWeek === null || hoveredWeek === wi ? 1 : 0.65}
                                 />
                               );
                             })}
@@ -916,14 +899,14 @@ export function TrendsSuite({
                     })}
 
                   {/* Magnetic Crosshair */}
-                  {hoveredWeek !== null && (
+                  {!isBar && hoveredWeek !== null && (
                     <g pointerEvents="none">
                       <line
                         x1={xFor(hoveredWeek).toFixed(1)}
                         y1={pad.top}
                         x2={xFor(hoveredWeek).toFixed(1)}
                         y2={baseY}
-                        stroke="#11161a"
+                        stroke="#152922"
                         strokeOpacity="0.32"
                         strokeWidth="1.2"
                         strokeDasharray="4 4"
@@ -951,24 +934,11 @@ export function TrendsSuite({
                     width={plotW}
                     height={plotH}
                     fill="transparent"
-                    style={{ cursor: "crosshair" }}
-                    onPointerMove={(e) => {
-                      const svgEl = timelineSvgRef.current;
-                      if (!svgEl) return;
-                      const rect = svgEl.getBoundingClientRect();
-                      const relX = ((e.clientX - rect.left) / rect.width) * W;
-                      let bestIdx = 0;
-                      let bestDist = Infinity;
-                      for (let i = 0; i < weeks.length; i++) {
-                        const dist = Math.abs(xFor(i) - relX);
-                        if (dist < bestDist) {
-                          bestDist = dist;
-                          bestIdx = i;
-                        }
-                      }
-                      setHoveredWeek(bestIdx);
+                    data-chart-plot
+                    onPointerMove={(event) => {
+                      if (!chartGesture.current && event.pointerType !== "touch") setHoveredPeriod(periodAt(event.clientX));
                     }}
-                    onPointerLeave={() => setHoveredWeek(null)}
+                    onPointerLeave={() => setHoveredPeriod(null)}
                   />
                 </>
               )}
@@ -977,16 +947,16 @@ export function TrendsSuite({
             {/* Floating Tooltip */}
             {hoveredWeek !== null && weeks[hoveredWeek] && (
               <div
-                style={timelineTooltipStyle}
-                className="pointer-events-none absolute top-0 left-0 z-10 min-w-[200px] rounded-2xl border border-[#11161a]/12 bg-white/95 p-3 text-[12px] shadow-[var(--shadow-md)] backdrop-blur-md"
+                style={{ left: tooltipLeft }}
+                className={`pointer-events-none absolute top-1 z-10 w-[215px] max-w-full rounded-xl border border-ink/12 bg-white/95 p-3 text-xs shadow-[var(--shadow-md)] backdrop-blur-md ${isBar ? "border-t-2 border-t-accent/70 max-sm:static max-sm:mt-2 max-sm:w-full max-sm:shadow-none" : ""}`}
                 role="status"
                 aria-live="polite"
               >
-                <div className="mb-1.5 flex items-center justify-between gap-3 border-b border-[#11161a]/10 pb-1.5 text-[11.5px]">
-                  <span className="font-mono text-[#5a6670]">
+                <div className="mb-1.5 flex items-center justify-between gap-3 border-b border-[#152922]/10 pb-1.5 text-[11.5px]">
+                  <span className="font-mono text-[#4c6259]">
                     {formatTimelinePeriod(weeks[hoveredWeek], lang)}
                   </span>
-                  <strong className="tabular text-[#11161a]">
+                  <strong className="tabular text-[#152922]">
                     {dict.charts.weekTotal}:{" "}
                     {formatNumber(
                       series
@@ -1007,14 +977,14 @@ export function TrendsSuite({
                   .sort((a, b) => b.value - a.value)
                   .map((r) => (
                     <div key={r.key} className="flex items-center justify-between gap-3 py-0.5">
-                      <span className="inline-flex items-center gap-1.5 text-[#3f4b54]">
+                      <span className="inline-flex items-center gap-1.5 text-[#344b42]">
                         <i
-                          className="inline-block h-2 w-2 rounded-full"
+                          className="inline-block h-2 w-2 rounded-md"
                           style={{ background: r.color }}
                         />
                         {r.label}
                       </span>
-                      <span className="tabular font-mono font-semibold text-[#11161a]">
+                      <span className="tabular font-mono font-semibold text-[#152922]">
                         {formatNumber(r.value, lang)}
                       </span>
                     </div>
@@ -1022,6 +992,20 @@ export function TrendsSuite({
               </div>
             )}
           </div>
+
+          {weeks.length > 0 && (
+            <label className="mt-3 flex flex-wrap items-center gap-2 text-sm font-medium text-ink-secondary">
+              {dict.charts.periodLabel}
+              <select
+                value={selectedPeriod && weeks.includes(selectedPeriod) ? selectedPeriod : ""}
+                onChange={(event) => setSelectedPeriod(event.target.value || null)}
+                className="min-h-11 max-w-full rounded-lg border border-ink/15 bg-mineral px-2.5 text-[16px] text-ink sm:text-sm"
+              >
+                <option value="">–</option>
+                {weeks.map((period) => <option key={period} value={period}>{formatTimelinePeriod(period, lang)}</option>)}
+              </select>
+            </label>
+          )}
 
           {/* Interactive Legend */}
           <div className="mt-4 flex flex-wrap gap-2" aria-label="Chart series legend">
@@ -1038,15 +1022,15 @@ export function TrendsSuite({
                   }}
                   onMouseLeave={() => setHoveredLegend(null)}
                   onClick={() => onToggleIsolatedSeries(s.key)}
-                  className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-[12px] transition-all ${
+                  className={`inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-[12px] transition-all ${
                     isolated
-                      ? "border-[#11161a] bg-[#11161a] text-white"
+                      ? "border-[#152922] bg-[#152922] text-white"
                       : muted
-                      ? "border-[#11161a]/10 bg-[#f4f5f1] opacity-45"
-                      : "border-[#11161a]/10 bg-[#f4f5f1] text-[#11161a] hover:border-[#11161a]/30"
+                      ? "border-[#152922]/10 bg-[#f1f4ee] opacity-45"
+                      : "border-[#152922]/10 bg-[#f1f4ee] text-[#152922] hover:border-[#152922]/30"
                   }`}
                 >
-                  <i className="inline-block h-2 w-2 rounded-full" style={{ background: s.color }} />
+                  <i className="inline-block h-2 w-2 rounded-md" style={{ background: s.color }} />
                   <span>{s.displayLabel}</span>
                   <strong className="tabular font-mono text-[11px]">{formatNumber(sum, lang)}</strong>
                 </button>
@@ -1056,44 +1040,43 @@ export function TrendsSuite({
         </article>
 
         {/* VIZ 2 & 3 SPLIT GRID */}
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-2">
           {/* Sub-field Distribution Ribbon + Ring */}
-          <article className="flex flex-col justify-between rounded-[22px] border border-[#11161a]/10 bg-white p-6 shadow-[var(--shadow-sm)]">
+          <article className="flex flex-col justify-between rounded-[8px] border border-[#152922]/10 bg-white p-6 shadow-[var(--shadow-sm)]">
             <div className="mb-4">
+              <p className="mb-1 font-mono text-[11px] font-semibold tracking-[0.06em] text-accent uppercase">
+                {dict.charts.distKicker} ({periodRangeTag})
+              </p>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="mb-1 inline-block font-mono text-[11px] font-semibold tracking-[0.12em] text-[#1f4be6] uppercase">
-                  {dict.charts.distKicker} ({periodRangeTag})
-                </span>
-                {subcategoriesRange && subcategoriesRange.status === "preparing" && (
-                  <span
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[#1f4be6]/20 bg-[#1f4be6]/8 px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-[#1f4be6]"
-                    role="status"
-                    aria-live="polite"
-                  >
-                    <span className="h-1.5 w-1.5 animate-ping rounded-full bg-[#1f4be6]" />
-                    <span>
-                      {formatMessage(dict.charts.preparingSubcats, {
-                        done: subcategoriesRange.readyCount,
-                        total: subcategoriesRange.totalCount,
-                      })}
-                    </span>
-                  </span>
-                )}
+                <h3 className="m-0 font-heading text-[1.85rem] font-normal text-[#152922]">
+                  {dict.charts.distTitle}
+                </h3>
+                <SubfieldGuide lang={lang} />
               </div>
-              <h3 className="m-0 font-serif text-[1.45rem] font-normal text-[#11161a]">
-                {dict.charts.distTitle}
-              </h3>
-              <p className="mt-1 mb-0 text-[13px] text-[#5a6670]">{dict.charts.distHint}</p>
-              {subcategoriesRange?.rateLimited && (
-                <p className="mt-1.5 mb-0 font-mono text-[11px] text-[#b8610a]">
-                  {dict.charts.rateLimitedNote}
-                </p>
+              <p className="mt-1 mb-0 text-[13px] text-[#4c6259]">{dict.charts.distHint}</p>
+              {subcategoriesRange?.status === "preparing" ? (
+                <div className="mt-4 max-w-xs">
+                  <div role="status" className="mb-1.5 flex items-baseline justify-between gap-2 text-xs text-ink-muted">
+                    <span>{subcategoriesRange.rateLimited ? dict.charts.rateLimitedNote : dict.charts.preparingSubcats}</span>
+                    <span className="tabular shrink-0 text-accent">
+                      {formatNumber(subcategoriesRange.readyCount, lang)} / {formatNumber(subcategoriesRange.totalCount, lang)}
+                    </span>
+                  </div>
+                  <progress
+                    aria-label={dict.charts.preparingSubcats}
+                    max={Math.max(1, subcategoriesRange.totalCount)}
+                    value={subcategoriesRange.readyCount}
+                    className="block h-1 w-full appearance-none overflow-hidden rounded-full bg-mineral-subtle [&::-moz-progress-bar]:bg-accent [&::-webkit-progress-bar]:bg-mineral-subtle [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-accent"
+                  />
+                </div>
+              ) : subcategoriesRange?.rateLimited && (
+                <p className="mt-2 text-xs text-ink-muted">{dict.charts.rateLimitedNote}</p>
               )}
             </div>
 
             {/* Proportional Ribbon */}
             <div
-              className="mb-5 flex h-3.5 w-full gap-[3px] overflow-hidden rounded-full bg-[#f4f5f1] p-0.5"
+              className="mb-5 flex h-3.5 w-full gap-[3px] overflow-hidden rounded-md bg-[#f1f4ee] p-0.5"
               role="list"
               aria-label="Category share bar"
             >
@@ -1109,7 +1092,7 @@ export function TrendsSuite({
                   onClick={() => {
                     if (s.clickable) onSelectCategory(s.key);
                   }}
-                  className={`h-full rounded-full border-none transition-opacity ${
+                  className={`h-full rounded-md border-none transition-opacity ${
                     s.clickable ? "cursor-pointer" : "cursor-default"
                   } ${hoveredSlice && hoveredSlice !== s.key ? "opacity-35" : "opacity-100"}`}
                 />
@@ -1117,67 +1100,71 @@ export function TrendsSuite({
             </div>
 
             <div className="grid grid-cols-1 items-center gap-5 sm:grid-cols-[200px_1fr]">
-              <div className="relative mx-auto h-[200px] w-[200px]">
-                <svg className="h-full w-full" viewBox="0 0 240 240" role="img" aria-label="Sub-field distribution ring">
-                  <circle
-                    cx="120"
-                    cy="120"
-                    r="88"
-                    fill="none"
-                    stroke="rgba(17,22,26,0.06)"
-                    strokeWidth="18"
-                  />
-                  {(() => {
-                    const r = 88;
-                    const circ = 2 * Math.PI * r;
-                    const gap = slices.length > 10 ? 2.5 : 6;
-                    let cursor = 0;
-                    return slices.map((s) => {
-                      const rawLen = (s.count / totalCats) * circ;
-                      const dashLen = Math.max(2, rawLen - gap);
-                      const offset = -(cursor + gap / 2);
-                      cursor += rawLen;
-                      const match = !hoveredSlice || hoveredSlice === s.key;
-                      return (
-                        <circle
-                          key={s.key}
-                          className="ring-arc"
-                          cx="120"
-                          cy="120"
-                          r={r}
-                          fill="none"
-                          stroke={s.color}
-                          strokeWidth={hoveredSlice === s.key ? 24 : 18}
-                          strokeLinecap="round"
-                          strokeDasharray={`${dashLen.toFixed(2)} ${(circ - dashLen).toFixed(2)}`}
-                          strokeDashoffset={offset.toFixed(2)}
-                          transform="rotate(-90 120 120)"
-                          opacity={match ? 1 : 0.26}
-                          onMouseEnter={() => setHoveredSlice(s.key)}
-                          onMouseLeave={() => setHoveredSlice(null)}
-                          onClick={() => {
-                            if (s.clickable) onSelectCategory(s.key);
-                          }}
-                        />
-                      );
-                    });
-                  })()}
-                </svg>
-                <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
-                  <strong className="tabular font-serif text-[1.9rem] leading-none font-medium text-[#11161a]">
-                    {formatNumber(activeSliceObj ? activeSliceObj.count : totalCats, lang)}
-                  </strong>
-                  <span className="mt-1 font-mono text-[11px] text-[#5a6670]">
-                    {activeSliceObj
-                      ? `${activeSliceObj.label} · ${activeSliceObj.pct}%`
-                      : dict.common.papersUnit}
-                  </span>
+              <figure className="mx-auto w-[200px]">
+                <div className="relative h-[200px] w-[200px]">
+                  <svg className="h-full w-full" viewBox="0 0 240 240" role="img" aria-label={dict.charts.distLabel}>
+                    <circle
+                      cx="120"
+                      cy="120"
+                      r="88"
+                      fill="none"
+                      stroke="rgba(21,41,34,0.06)"
+                      strokeWidth="18"
+                    />
+                    {(() => {
+                      const r = 88;
+                      const circ = 2 * Math.PI * r;
+                      const gap = slices.length > 10 ? 2.5 : 6;
+                      let cursor = 0;
+                      return slices.map((s) => {
+                        const rawLen = (s.count / categoryDenominator) * circ;
+                        const dashLen = Math.max(2, rawLen - gap);
+                        const offset = -(cursor + gap / 2);
+                        cursor += rawLen;
+                        const match = !hoveredSlice || hoveredSlice === s.key;
+                        return (
+                          <circle
+                            key={s.key}
+                            className="ring-arc"
+                            cx="120"
+                            cy="120"
+                            r={r}
+                            fill="none"
+                            stroke={s.color}
+                            strokeWidth={hoveredSlice === s.key ? 24 : 18}
+                            strokeLinecap="round"
+                            strokeDasharray={`${dashLen.toFixed(2)} ${(circ - dashLen).toFixed(2)}`}
+                            strokeDashoffset={offset.toFixed(2)}
+                            transform="rotate(-90 120 120)"
+                            opacity={match ? 1 : 0.26}
+                            onMouseEnter={() => setHoveredSlice(s.key)}
+                            onMouseLeave={() => setHoveredSlice(null)}
+                            onClick={() => {
+                              if (s.clickable) onSelectCategory(s.key);
+                            }}
+                          />
+                        );
+                      });
+                    })()}
+                  </svg>
+                  <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-center">
+                    <strong className="tabular font-heading text-[1.9rem] leading-none font-medium text-ink">
+                      {activeSliceObj ? `${activeSliceObj.pct}%` : formatNumber(totalCats, lang)}
+                    </strong>
+                    <span className="tabular text-xs text-ink-muted">
+                      {activeSliceObj && `${formatNumber(activeSliceObj.count, lang)} `}
+                      {dict.common.papersUnit}
+                    </span>
+                  </div>
                 </div>
-              </div>
+                <figcaption className="flex min-h-12 items-center justify-center px-2 text-center text-sm leading-tight font-semibold text-ink-secondary">
+                  {activeSliceObj?.label ?? dict.charts.distLabel}
+                </figcaption>
+              </figure>
 
               <div className="min-w-0">
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="tabular font-mono text-[11px] font-semibold text-[#5a6670]">
+                  <span className="tabular font-mono text-[11px] font-semibold text-[#4c6259]">
                     {slices.length} {dict.common.subfieldsUnit}
                   </span>
                   <div className="flex items-center gap-1.5">
@@ -1187,7 +1174,7 @@ export function TrendsSuite({
                         catCarouselRef.current?.scrollBy({ left: -210, behavior: "smooth" })
                       }
                       aria-label={dict.a11y.prevSlide}
-                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[#11161a]/15 bg-[#f4f5f1] text-[#11161a] transition-colors hover:border-[#11161a] hover:bg-[#11161a] hover:text-white"
+                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#152922]/15 bg-[#f1f4ee] text-[#152922] transition-colors hover:border-[#152922] hover:bg-[#152922] hover:text-white"
                     >
                       <svg viewBox="0 0 20 20" fill="none" className="h-3.5 w-3.5" aria-hidden="true">
                         <path
@@ -1205,7 +1192,7 @@ export function TrendsSuite({
                         catCarouselRef.current?.scrollBy({ left: 210, behavior: "smooth" })
                       }
                       aria-label={dict.a11y.nextSlide}
-                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-[#11161a]/15 bg-[#f4f5f1] text-[#11161a] transition-colors hover:border-[#11161a] hover:bg-[#11161a] hover:text-white"
+                      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[#152922]/15 bg-[#f1f4ee] text-[#152922] transition-colors hover:border-[#152922] hover:bg-[#152922] hover:text-white"
                     >
                       <svg viewBox="0 0 20 20" fill="none" className="h-3.5 w-3.5" aria-hidden="true">
                         <path
@@ -1222,7 +1209,7 @@ export function TrendsSuite({
 
                 <div
                   ref={catCarouselRef}
-                  className="no-scrollbar grid snap-x snap-mandatory grid-flow-col auto-cols-[minmax(195px,1fr)] grid-rows-4 gap-1.5 overflow-x-auto pb-1"
+                  className="no-scrollbar grid snap-x snap-mandatory grid-flow-col auto-cols-[minmax(230px,1fr)] grid-rows-4 gap-1.5 overflow-x-auto pb-1"
                 >
                   {slices.map((s) => {
                     const active = hoveredSlice === s.key;
@@ -1232,23 +1219,25 @@ export function TrendsSuite({
                         type="button"
                         onMouseEnter={() => setHoveredSlice(s.key)}
                         onMouseLeave={() => setHoveredSlice(null)}
+                        onFocus={() => setHoveredSlice(s.key)}
+                        onBlur={() => setHoveredSlice(null)}
                         onClick={() => onSelectCategory(s.key)}
                         className={`flex snap-start cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px] transition-all ${
                           active
-                            ? "border-[#11161a]/30 bg-[#f4f5f1]"
-                            : "border-[#11161a]/8 bg-white hover:bg-[#f4f5f1]"
+                            ? "border-[#152922]/30 bg-[#f1f4ee]"
+                            : "border-[#152922]/8 bg-white hover:bg-[#f1f4ee]"
                         }`}
                       >
-                        <span className="inline-flex min-w-0 items-center gap-2 font-mono font-semibold text-[#11161a]">
+                        <span className="inline-flex min-w-0 items-center gap-2 text-left font-semibold text-[#152922]">
                           <i
-                            className="inline-block h-2 w-2 shrink-0 rounded-full"
+                            className="inline-block h-2 w-2 shrink-0 rounded-md"
                             style={{ background: s.color }}
                           />
-                          <span className="truncate">{s.label}</span>
+                          <span className="leading-snug [overflow-wrap:anywhere]">{s.label}</span>
                         </span>
-                        <span className="tabular shrink-0 font-mono text-[#3f4b54]">
+                        <span className="tabular shrink-0 font-mono text-[#344b42]">
                           <strong>{formatNumber(s.count, lang)}</strong>{" "}
-                          <span className="ml-1 text-[#5a6670]">{s.pct}%</span>
+                          <span className="ml-1 text-[#4c6259]">{s.pct}%</span>
                         </span>
                       </button>
                     );
@@ -1258,149 +1247,95 @@ export function TrendsSuite({
             </div>
           </article>
 
-          {/* Growth & Velocity Index (Derived 100% from Publication Timeline) */}
-          <article className="flex flex-col justify-between rounded-[22px] border border-[#11161a]/10 bg-white p-6 shadow-[var(--shadow-sm)]">
-            <div className="mb-4">
-              <span className="mb-1 inline-block font-mono text-[11px] font-semibold tracking-[0.12em] text-[#1f4be6] uppercase">
-                {dict.charts.velocityKicker} ({periodRangeTag})
-              </span>
-              <h3 className="m-0 font-serif text-[1.45rem] font-normal text-[#11161a]">
-                {dict.charts.velocityTitle}
-              </h3>
-              <p className="mt-1 mb-0 text-[13px] text-[#5a6670]">{dict.charts.velocityHint}</p>
-            </div>
+          <article className="min-w-0 overflow-hidden rounded-xl border border-ink/12 bg-white shadow-[var(--shadow-sm)] xl:col-span-2">
+            <header className="border-b border-ink/10 px-4 py-5 sm:px-6">
+              <p className="mb-1 font-mono text-xs font-semibold text-accent">{periodRangeTag}</p>
+              <h3 className="font-heading text-3xl tracking-tight text-ink">{dict.charts.velocityTitle}</h3>
+              <p className="mt-1 text-sm text-ink-muted">
+                {isId ? "Lihat perubahan dari satu periode ke periode berikutnya." : "See how publication counts changed from one period to the next."}
+              </p>
+            </header>
 
-            {!velocityMetrics.rows.length ? (
-              <div className="rounded-2xl border border-dashed border-[#11161a]/15 p-8 text-center text-sm text-[#5a6670]">
-                {dict.common.noData}
+            {series.length && weeks.length ? (
+              <div className="grid min-w-0 lg:grid-cols-[minmax(220px,0.75fr)_minmax(0,2fr)]">
+                <aside className="bg-ink p-5 text-white sm:p-6">
+                  <p className="text-sm text-white/75">{dict.charts.velocityChange}</p>
+                  <p className="mt-1 font-heading text-[clamp(2.6rem,4.5vw,4.5rem)] leading-none tracking-tight text-[#bbebc8] tabular-nums">
+                    {rangeChange === null ? "—" : percent.format(rangeChange)}
+                  </p>
+                  <p className="mt-2 text-xs text-white/70">{labelPeriod(weeks[0])} → {labelPeriod(weeks[weeks.length - 1])}</p>
+                  <dl className="mt-5 grid gap-3 border-t border-white/20 pt-4 sm:grid-cols-2 lg:grid-cols-1">
+                    <div>
+                      <dt className="text-xs text-white/70">{dict.charts.velocityAvg}</dt>
+                      <dd className="mt-1 text-lg font-semibold tabular-nums">
+                        {formatNumber(avgPerPeriod, lang)} <span className="text-xs font-normal text-white/75">{granularity === "month" ? dict.charts.velocityPerMonth : dict.charts.velocityPerYear}</span>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-xs text-white/70">{dict.charts.velocityPeak}</dt>
+                      <dd className="mt-1 text-lg font-semibold tabular-nums">{labelPeriod(weeks[peakIndex])}</dd>
+                      <dd className="text-xs text-white/75">{formatNumber(periodTotals[peakIndex], lang)} {dict.common.papersUnit}</dd>
+                    </div>
+                  </dl>
+                </aside>
+                <div className="min-w-0 p-4 sm:p-6">
+                  <div className="scroll-strip overflow-x-auto pb-2">
+                    <table className="w-full border-separate border-spacing-1 text-left text-xs">
+                      <thead>
+                        <tr>
+                          <th scope="col" className="sticky left-0 z-10 bg-white px-2 text-ink-muted">{isId ? "Bidang" : "Field"}</th>
+                          {weeks.map((period) => <th key={period} scope="col" className="min-w-[4.25rem] whitespace-nowrap px-1 py-2 text-center text-ink-muted">{labelPeriod(period)}</th>)}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {series.map((row) => (
+                          <tr key={row.domain}>
+                            <th scope="row" className="sticky left-0 z-10 min-w-24 bg-white px-2 text-ink sm:min-w-32">
+                              <span className="mr-1.5 inline-block size-2 rounded-full" style={{ backgroundColor: row.color }} aria-hidden="true" />
+                              {row.displayLabel}
+                            </th>
+                            {weeks.map((period, index) => {
+                              const change = periodChange(row.values[index - 1], row.values[index]);
+                              const selected = momentumRow?.domain === row.domain && momentumIndex === index;
+                              const value = index === 0 ? (isId ? "Awal" : "Start") : change === null ? "—" : percent.format(change);
+                              return (
+                                <td key={period}>
+                                  <button
+                                    type="button"
+                                    aria-pressed={selected}
+                                    aria-label={`${row.displayLabel}, ${labelPeriod(period)}, ${value}`}
+                                    onClick={() => setMomentumCell({ field: row.domain, period })}
+                                    className={`min-h-12 w-full cursor-pointer rounded-md px-2 font-semibold tabular-nums transition-shadow hover:ring-2 hover:ring-inset hover:ring-ink/35 ${momentumTone(change)} ${selected ? "ring-2 ring-inset ring-ink" : ""}`}
+                                  >
+                                    {value}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2 text-xs text-ink-muted">
+                    <span><i aria-hidden="true" className="mr-1 inline-block size-2 rounded-sm bg-[#196449]" />{isId ? "Naik" : "Increase"}</span>
+                    <span><i aria-hidden="true" className="mr-1 inline-block size-2 rounded-sm bg-[#9a4d24]" />{isId ? "Turun" : "Decrease"}</span>
+                  </div>
+                  {momentumRow && momentumValues && momentumPeriod && (
+                    <div role="status" className="mt-4 rounded-lg border border-ink/10 bg-mineral p-3 sm:p-4">
+                      <p className="font-semibold text-ink">
+                        {momentumRow.displayLabel} <span className="ml-1 text-sm font-normal text-ink-muted">· {labelPeriod(momentumPeriod)}</span>
+                      </p>
+                      <p className="mt-1 flex flex-wrap items-baseline gap-x-2 text-sm text-ink-muted tabular-nums">
+                        {momentumIndex > 0 && <span>{labelPeriod(weeks[momentumIndex - 1])}: {formatNumber(momentumValues[momentumIndex - 1], lang)} <span aria-hidden="true">→</span></span>}
+                        <span><strong className="text-ink">{formatNumber(momentumValues[momentumIndex], lang)}</strong> {dict.common.papersUnit}</span>
+                      </p>
+                    </div>
+                  )}
+                </div>
               </div>
             ) : (
-              <div className="flex flex-col gap-4">
-                {/* Summary Strip */}
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div className="rounded-2xl border border-[#11161a]/8 bg-[#f4f5f1] px-3.5 py-2.5">
-                    <span className="flex items-center justify-between gap-1 font-mono text-[10px] font-semibold tracking-[0.05em] text-[#5a6670] uppercase">
-                      <span>{dict.charts.velocityChange}</span>
-                      <InfoTip text={dict.charts.velocityChangeInfo} />
-                    </span>
-                    <strong
-                      className={`tabular font-serif text-[1.25rem] font-medium ${
-                        velocityMetrics.overallChangePct === null
-                          ? "text-[#11161a]"
-                          : velocityMetrics.overallChangePct >= 0
-                          ? "text-[#0b7a67]"
-                          : "text-[#b91c1c]"
-                      }`}
-                    >
-                      {velocityMetrics.overallChangePct === null
-                        ? "—"
-                        : `${velocityMetrics.overallChangePct >= 0 ? "+" : ""}${velocityMetrics.overallChangePct.toFixed(1)}%`}
-                    </strong>
-                  </div>
-
-                  <div className="rounded-2xl border border-[#11161a]/8 bg-[#f4f5f1] px-3.5 py-2.5">
-                    <span className="flex items-center justify-between gap-1 font-mono text-[10px] font-semibold tracking-[0.05em] text-[#5a6670] uppercase">
-                      <span>{dict.charts.velocityAvg}</span>
-                      <InfoTip text={dict.charts.velocityAvgInfo} />
-                    </span>
-                    <strong className="tabular font-serif text-[1.25rem] font-medium text-[#11161a]">
-                      {formatNumber(velocityMetrics.avgPerPeriod, lang)}
-                      <small className="ml-1 font-mono text-[10.5px] font-normal text-[#5a6670]">
-                        {granularity === "month"
-                          ? dict.charts.velocityPerMonth
-                          : dict.charts.velocityPerYear}
-                      </small>
-                    </strong>
-                  </div>
-
-                  <div className="rounded-2xl border border-[#11161a]/8 bg-[#f4f5f1] px-3.5 py-2.5">
-                    <span className="flex items-center justify-between gap-1 font-mono text-[10px] font-semibold tracking-[0.05em] text-[#5a6670] uppercase">
-                      <span>{dict.charts.velocityPeak}</span>
-                      <InfoTip text={dict.charts.velocityPeakInfo} />
-                    </span>
-                    <strong className="tabular block truncate font-serif text-[1.15rem] font-medium text-[#11161a]">
-                      {velocityMetrics.peakLabel}
-                    </strong>
-                    <span className="tabular font-mono text-[10.5px] text-[#5a6670]">
-                      {formatNumber(velocityMetrics.peakCount, lang)} {dict.common.papersUnit}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Per-Discipline Velocity Cards */}
-                <div className="flex flex-col gap-2.5">
-                  {velocityMetrics.rows.map((r) => {
-                    const selected = domain === r.domain;
-                    const deltaPositive = (r.changePct ?? 0) >= 0;
-                    const sparkD = buildVelocitySparkline(r.values);
-                    return (
-                      <button
-                        key={r.domain}
-                        type="button"
-                        onClick={() => onSelectDomain(selected ? "all" : r.domain)}
-                        className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition-all ${
-                          selected
-                            ? "border-[#11161a] bg-[#f8f9f6] shadow-[var(--shadow-sm)]"
-                            : "border-[#11161a]/10 bg-white hover:border-[#11161a]/25 hover:bg-[#f4f5f1]/65"
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <i
-                              className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
-                              style={{ background: r.color }}
-                            />
-                            <span className="truncate font-serif text-[1.1rem] font-medium text-[#11161a]">
-                              {r.label}
-                            </span>
-                            <InfoTip text={dict.charts.velocityDisciplineInfo} />
-                            {r.changePct !== null && (
-                              <span
-                                className={`tabular rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold ${
-                                  deltaPositive
-                                    ? "bg-[#0b7a67]/12 text-[#0b7a67]"
-                                    : "bg-[#b91c1c]/12 text-[#b91c1c]"
-                                }`}
-                              >
-                                {deltaPositive ? "+" : ""}
-                                {r.changePct.toFixed(1)}%
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-[#5a6670]">
-                            <span className="tabular">
-                              Avg: <strong className="text-[#11161a]">{formatNumber(r.avg, lang)}</strong>
-                              {granularity === "month"
-                                ? dict.charts.velocityPerMonth
-                                : dict.charts.velocityPerYear}
-                            </span>
-                            <span className="tabular">
-                              Peak: <strong className="text-[#11161a]">{r.peakLabel}</strong> (
-                              {formatNumber(r.peakVal, lang)})
-                            </span>
-                          </div>
-                        </div>
-
-                        <svg
-                          viewBox="0 0 104 30"
-                          className="hidden h-[30px] w-[104px] shrink-0 sm:block"
-                          aria-hidden="true"
-                        >
-                          <path
-                            d={sparkD}
-                            fill="none"
-                            stroke={r.color}
-                            strokeWidth="2.2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          />
-                        </svg>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <p className="px-6 py-8 text-center text-sm text-ink-muted">{dict.common.noData}</p>
             )}
           </article>
         </div>
