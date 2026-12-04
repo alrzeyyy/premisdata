@@ -1,132 +1,13 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import { I18N, formatDate, formatNumber } from "@/lib/i18n";
+import { useState } from "react";
+import { ARXIV_SUBCATEGORIES } from "@/lib/arxiv-categories";
+import { I18N, formatDateRange, formatNumber, getLocale } from "@/lib/i18n";
 import type { DomainFilter, DomainKey, KeywordItem, OverviewResponse, UILang } from "@/lib/types";
-import { DomainPill } from "./BrandMark";
+import { DOMAIN_COLORS } from "@/lib/types";
+import { PaperPreview } from "./PaperPreview";
 
-function FieldCanvas() {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let w = 0;
-    let h = 0;
-    let mx = -9999;
-    let my = -9999;
-
-    const palette = ["rgba(31,75,230,0.45)", "rgba(11,122,103,0.45)", "rgba(184,97,10,0.42)"];
-    const nodes: { x: number; y: number; vx: number; vy: number; r: number; color: string }[] = [];
-
-    const seedNodes = () => {
-      nodes.length = 0;
-      const count = Math.min(46, Math.max(20, Math.round((w * h) / 26000)));
-      for (let i = 0; i < count; i++) {
-        nodes.push({
-          x: Math.random() * w,
-          y: Math.random() * h,
-          vx: (Math.random() - 0.5) * 0.28,
-          vy: (Math.random() - 0.5) * 0.28,
-          r: 1.8 + Math.random() * 1.6,
-          color: palette[i % palette.length],
-        });
-      }
-    };
-
-    const draw = () => {
-      ctx.clearRect(0, 0, w, h);
-      for (let i = 0; i < nodes.length; i++) {
-        const a = nodes[i];
-        if (!reduced) {
-          a.x += a.vx;
-          a.y += a.vy;
-          if (a.x < 0 || a.x > w) a.vx *= -1;
-          if (a.y < 0 || a.y > h) a.vy *= -1;
-        }
-
-        const md = Math.hypot(mx - a.x, my - a.y);
-        if (md < 180) {
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(mx, my);
-          ctx.strokeStyle = `rgba(31, 75, 230, ${(1 - md / 180) * 0.16})`;
-          ctx.lineWidth = 1;
-          ctx.stroke();
-        }
-
-        for (let j = i + 1; j < nodes.length; j++) {
-          const b = nodes[j];
-          const dist = Math.hypot(a.x - b.x, a.y - b.y);
-          if (dist < 135) {
-            ctx.beginPath();
-            ctx.moveTo(a.x, a.y);
-            ctx.lineTo(b.x, b.y);
-            ctx.strokeStyle = `rgba(17, 22, 26, ${(1 - dist / 135) * 0.08})`;
-            ctx.lineWidth = 0.85;
-            ctx.stroke();
-          }
-        }
-
-        ctx.beginPath();
-        ctx.arc(a.x, a.y, a.r, 0, Math.PI * 2);
-        ctx.fillStyle = a.color;
-        ctx.fill();
-      }
-    };
-
-    const resize = () => {
-      const parent = canvas.parentElement;
-      if (!parent) return;
-      const rect = parent.getBoundingClientRect();
-      w = rect.width;
-      h = rect.height;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.round(w * dpr);
-      canvas.height = Math.round(h * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      seedNodes();
-      if (reduced) draw();
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      mx = e.clientX - rect.left;
-      my = e.clientY - rect.top;
-    };
-
-    resize();
-    window.addEventListener("resize", resize, { passive: true });
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
-
-    let rafId = 0;
-    if (!reduced) {
-      const loop = () => {
-        if (window.scrollY < h * 1.3) draw();
-        rafId = requestAnimationFrame(loop);
-      };
-      rafId = requestAnimationFrame(loop);
-    }
-
-    return () => {
-      window.removeEventListener("resize", resize);
-      window.removeEventListener("pointermove", onPointerMove);
-      if (rafId) cancelAnimationFrame(rafId);
-    };
-  }, []);
-
-  return (
-    <canvas
-      ref={canvasRef}
-      className="pointer-events-none absolute inset-0 z-[1] h-full w-full opacity-65"
-      aria-hidden="true"
-    />
-  );
-}
+const fields = ["cs", "math", "stat"] as const;
 
 export function HeroSection({
   lang,
@@ -135,7 +16,6 @@ export function HeroSection({
   tickerKeywords,
   onSelectDomain,
   onSearchTopic,
-  onNavigate,
 }: {
   lang: UILang;
   overview: OverviewResponse | null;
@@ -143,216 +23,172 @@ export function HeroSection({
   tickerKeywords: KeywordItem[];
   onSelectDomain: (domain: DomainFilter, scrollTarget?: string) => void;
   onSearchTopic: (keyword: string) => void;
-  onNavigate: (hash: string) => void;
 }) {
   const dict = I18N[lang];
+  const isId = lang === "id";
+  const [highlight, setHighlight] = useState<DomainKey | null>(null);
+  const [preview, setPreview] = useState<DomainKey | null>(null);
+  const highlightedField = preview ?? highlight;
+  const total = fields.reduce((sum, field) => sum + (overview?.domains.find(({ key }) => key === field)?.count ?? 0), 0);
+  const topTopic = overview?.top_topic?.keyword;
   const byKey = Object.fromEntries((overview?.domains ?? []).map((d) => [d.key, d]));
 
   const windowStr =
     overview?.date_range_start && overview?.date_range_end
-      ? `${formatDate(overview.date_range_start, lang)} - ${formatDate(overview.date_range_end, lang)}`
+      ? formatDateRange(overview.date_range_start, overview.date_range_end, lang)
       : dict.common.loadingWindow;
 
-  const domainCards: {
-    key: DomainKey;
-    pill: string;
-    title: string;
-    desc: string;
-  }[] = [
-    { key: "cs", pill: "CS", title: dict.domains.cs, desc: dict.domains.csDesc },
-    { key: "math", pill: "MATH", title: dict.domains.math, desc: dict.domains.mathDesc },
-    { key: "stat", pill: "STAT", title: dict.domains.stat, desc: dict.domains.statDesc },
-  ];
-
-  const tickerDouble = tickerKeywords.length ? [...tickerKeywords, ...tickerKeywords] : [];
+  let cumulativeCount = 0;
+  const boundaries = fields.map((field) => {
+    cumulativeCount += byKey[field]?.count ?? 0;
+    return total ? Math.round((cumulativeCount * 100) / total) : 0;
+  });
+  const percent = new Intl.NumberFormat(getLocale(lang), { style: "percent", maximumFractionDigits: 1 });
 
   return (
     <>
       <section
         id="home"
-        className="relative flex min-h-[100dvh] items-center overflow-hidden pt-24 pb-14 md:pt-[clamp(104px,11vw,138px)] md:pb-[clamp(56px,7vw,88px)]"
+        className="hero relative overflow-hidden pt-24 pb-8 sm:pt-28 md:pb-12"
       >
         <div className="hero-ambient pointer-events-none absolute inset-0 z-0" aria-hidden="true" />
-        <FieldCanvas />
 
         <div className="relative z-[2] mx-auto flex w-full max-w-[1320px] flex-col gap-[clamp(24px,3.2vw,38px)] px-[clamp(16px,3vw,40px)]">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="inline-flex items-center gap-2 rounded-full border border-[#11161a]/10 bg-white px-3.5 py-1.5 font-mono text-[11px] font-semibold tracking-[0.06em] text-[#3f4b54] uppercase shadow-[var(--shadow-sm)]">
-              <span
-                className="h-[7px] w-[7px] rounded-full bg-[#0b7a67] shadow-[0_0_0_4px_rgba(11,122,103,0.16)]"
-                aria-hidden="true"
-              />
-              <span>{dict.hero.kicker}</span>
-            </span>
-            <span className="tabular font-mono text-[11.5px] font-medium tracking-[0.04em] text-[#5a6670]">
-              {windowStr}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 items-end gap-[clamp(24px,4vw,56px)] lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)]">
-            <h1 className="m-0 font-serif text-[clamp(2.4rem,1.2rem+3.4vw,4.7rem)] leading-[1.03] font-normal tracking-[-0.03em] text-balance text-[#11161a]">
-              {dict.hero.titlePrefix}
-              <em className="text-[#1f4be6] italic">{dict.hero.titleAccent}</em>
-              {dict.hero.titleSuffix}
-            </h1>
-
-            <div className="flex flex-col gap-5 pb-1.5">
-              <p className="m-0 text-[15.5px] leading-[1.68] text-pretty text-[#3f4b54]">
+          <div className="hero-intro grid items-center gap-6 rounded-2xl p-5 sm:p-8 md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:gap-10 lg:p-10">
+            <div className="min-w-0">
+              <p className="mb-4 flex items-center gap-2 text-sm font-semibold text-[#bbebc8]">
+                <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+                {dict.hero.kicker}
+              </p>
+              <h1 className="m-0 max-w-[16ch] font-heading text-[clamp(2.2rem,1.4rem+3.6vw,5.25rem)] leading-[0.99] font-normal tracking-[-0.055em] text-white">
+                {dict.hero.titlePrefix}
+                <em className="text-[#bbebc8] not-italic">{dict.hero.titleAccent}</em>
+                {dict.hero.titleSuffix}
+              </h1>
+              <p className="mt-5 max-w-[44ch] text-pretty text-sm leading-relaxed text-[#e0eee4] sm:text-base">
                 {dict.hero.desc}
               </p>
-              <div className="flex flex-wrap items-center gap-2.5">
-                <a
-                  href="#catalog"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigate("#catalog");
-                  }}
-                  className="group inline-flex h-11 items-center justify-center gap-2.5 rounded-full border border-[#11161a] bg-[#11161a] px-5 text-[14px] font-semibold text-white no-underline shadow-[0_6px_18px_rgba(17,22,26,0.14)] transition-all duration-200 hover:-translate-y-0.5 hover:border-[#1f4be6] hover:bg-[#1f4be6] hover:shadow-[0_10px_24px_rgba(31,75,230,0.24)] active:scale-[0.98]"
-                >
-                  <span>{dict.hero.ctaCatalog}</span>
-                  <svg
-                    viewBox="0 0 20 20"
-                    fill="none"
-                    className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-[3px]"
-                    aria-hidden="true"
-                  >
-                    <path
-                      d="M4.5 10h11M10.5 5l5 5-5 5"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </a>
-                <a
-                  href="#trends"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigate("#trends");
-                  }}
-                  className="inline-flex h-11 items-center justify-center gap-2.5 rounded-full border border-[#11161a]/22 bg-white px-5 text-[14px] font-semibold text-[#11161a] no-underline transition-all duration-200 hover:-translate-y-0.5 hover:border-[#11161a] hover:bg-[#e9ece5] active:scale-[0.98]"
-                >
-                  <span>{dict.hero.ctaTrends}</span>
-                </a>
-              </div>
             </div>
+            <PaperPreview lang={lang} />
           </div>
 
-          {/* Asymmetric Bento Discipline Overview */}
-          <div
-            className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:grid-cols-[minmax(0,1.35fr)_repeat(3,minmax(0,1fr))]"
-            role="tablist"
-            aria-label={dict.a11y.disciplineTabs}
+          <section
+            aria-label={dict.hero.indexTotalLabel}
+            className="grid overflow-hidden rounded-2xl border border-ink/15 bg-white lg:grid-cols-[minmax(225px,0.75fr)_minmax(0,1.7fr)]"
           >
-            {/* Summary Dark Card */}
-            <article className="relative flex flex-col justify-between gap-4 rounded-[22px] border border-[#11161a] bg-[#11161a] p-[22px] text-[#f4f5f1] shadow-[var(--shadow-md)]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-[11.5px] font-medium tracking-[0.04em] text-[#f4f5f1]/65">
-                  {dict.hero.indexTotalLabel}
-                </span>
-                <span className="tabular inline-flex items-center rounded-full border border-white/15 bg-white/[0.08] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#f4f5f1]">
-                  {formatNumber(overview?.total_categories, lang)} {dict.common.subfieldsUnit}
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-end justify-between gap-3">
-                <strong className="tabular font-serif text-[clamp(2.8rem,4vw,3.8rem)] leading-[0.92] font-medium tracking-[-0.03em]">
-                  {formatNumber(overview?.total_papers, lang)}
-                </strong>
+            <div className="flex flex-col justify-center bg-ink p-5 text-white sm:p-7">
+              <p className="text-sm font-medium text-white/75">{dict.hero.indexTotalLabel}</p>
+              <p className="mt-2 font-heading text-[clamp(2.8rem,6vw,5rem)] leading-none tracking-[-0.06em] text-[#bbebc8] tabular-nums">
+                {overview ? formatNumber(overview.total_papers, lang) : "—"}
+              </p>
+              <p className="mt-3 text-xs text-white/75">
+                {windowStr} · {formatNumber(ARXIV_SUBCATEGORIES.length, lang)} {dict.common.subfieldsUnit}
+              </p>
+              {topTopic && (
                 <button
                   type="button"
-                  onClick={() => {
-                    const kw = overview?.top_topic?.keyword;
-                    if (kw) onSearchTopic(kw);
-                  }}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-3 py-1.5 text-[12.5px] text-white transition-all duration-200 hover:-translate-y-px hover:bg-[#1f4be6]"
+                  onClick={() => onSearchTopic(topTopic)}
+                  className="mt-4 min-h-10 w-fit max-w-full cursor-pointer text-left text-sm text-[#bbebc8] hover:underline focus-visible:outline-white"
                 >
-                  <span className="font-mono text-[11.5px] text-[#f4f5f1]/70">
-                    {dict.hero.topTopicPrefix}
-                  </span>
-                  <strong>{overview?.top_topic?.keyword ?? "..."}</strong>
+                  {dict.hero.topTopicPrefix} <strong>{topTopic}</strong> <span aria-hidden="true">&#8599;</span>
                 </button>
+              )}
+            </div>
+            <div className="min-w-0 p-4 sm:p-6">
+              <div aria-hidden="true" className="mx-auto grid max-w-52 grid-cols-10 gap-[clamp(4px,0.7vw,9px)] py-1 sm:max-w-xl sm:grid-cols-20">
+                {Array.from({ length: 100 }, (_, index) => {
+                  const field = fields.find((_, fieldIndex) => index < boundaries[fieldIndex]);
+                  return (
+                    <span
+                      key={index}
+                      data-field={field}
+                      className={`aspect-square rounded-full transition-opacity motion-reduce:transition-none ${highlightedField && highlightedField !== field ? "opacity-20" : ""}`}
+                      style={{ backgroundColor: field ? DOMAIN_COLORS[field] : "#dbe5dd" }}
+                    />
+                  );
+                })}
               </div>
-
-              <p className="m-0 text-[13.5px] leading-[1.55] text-[#f4f5f1]/72">
-                {dict.hero.summaryCaption}
-              </p>
-            </article>
-
-            {/* 3 Discipline Cards */}
-            {domainCards.map((c) => {
-              const stat = byKey[c.key] ?? { count: 0, share_pct: 0 };
-              const isActive = activeDomain === c.key;
-              return (
-                <article
-                  key={c.key}
-                  role="tab"
-                  tabIndex={0}
-                  aria-selected={isActive}
-                  onClick={() => onSelectDomain(isActive ? "all" : c.key, "trends")}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      onSelectDomain(isActive ? "all" : c.key, "trends");
-                    }
-                  }}
-                  className={`relative flex cursor-pointer flex-col justify-between gap-4 rounded-[22px] border p-[22px] transition-all duration-250 hover:-translate-y-1 hover:border-[#11161a] hover:shadow-[var(--shadow-md)] ${
-                    isActive
-                      ? "border-[#11161a] bg-[#f8f9f6] shadow-[0_0_0_2px_#11161a,var(--shadow-md)]"
-                      : "border-[#11161a]/10 bg-white shadow-[var(--shadow-sm)]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <DomainPill domain={c.key} lang={lang} labelOverride={c.pill} withShape />
-                    <span className="tabular font-mono text-[12px] font-semibold text-[#5a6670]">
-                      {stat.share_pct}%
-                    </span>
-                  </div>
-                  <h2 className="m-0 font-serif text-[1.45rem] leading-[1.15] font-normal tracking-[-0.015em] text-[#11161a]">
-                    {c.title}
-                  </h2>
-                  <p className="m-0 text-[13.5px] leading-[1.55] text-[#3f4b54]">{c.desc}</p>
-                  <div className="flex items-baseline gap-1.5 border-t border-[#11161a]/10 pt-3">
-                    <strong className="tabular font-serif text-[1.75rem] leading-none font-medium text-[#11161a]">
-                      {formatNumber(stat.count, lang)}
-                    </strong>
-                    <span className="font-mono text-[11px] text-[#5a6670]">
-                      {dict.common.papersUnit}
-                    </span>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
+              <div className="mt-4 grid gap-1 border-t border-ink/10 pt-3 sm:grid-cols-3 sm:gap-2">
+                {fields.map((field) => {
+                  const stat = byKey[field];
+                  return (
+                    <button
+                      key={field}
+                      type="button"
+                      aria-pressed={highlight === field}
+                      onPointerEnter={(event) => {
+                        if (event.pointerType === "mouse") setPreview(field);
+                      }}
+                      onPointerLeave={() => setPreview(null)}
+                      onFocus={() => setPreview(field)}
+                      onBlur={() => setPreview(null)}
+                      onClick={() => {
+                        setPreview(null);
+                        setHighlight((current) => current === field ? null : field);
+                      }}
+                      className="grid min-w-0 cursor-pointer gap-1 rounded-lg px-2.5 py-2 text-left hover:bg-mineral aria-pressed:bg-mineral-subtle"
+                    >
+                      <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+                        <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: DOMAIN_COLORS[field] }} />
+                        {dict.domains[field]}
+                      </span>
+                      <span className="pl-3.5 text-xs text-ink-muted tabular-nums">
+                        {overview ? formatNumber(stat?.count ?? 0, lang) : "—"} {dict.common.papersUnit}
+                        {overview && ` · ${percent.format((stat?.share_pct ?? 0) / 100)}`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              {highlight && (
+                <button type="button" onClick={() => onSelectDomain(activeDomain === highlight ? "all" : highlight, "trends")} className="mt-2 min-h-9 cursor-pointer px-2.5 text-xs font-semibold text-accent hover:underline">
+                  {activeDomain === highlight
+                    ? (isId ? "Lihat tren semua bidang" : "View trends for all fields")
+                    : (isId ? "Lihat tren bidang ini" : "View trends for this field")} <span aria-hidden="true">&#8594;</span>
+                </button>
+              )}
+            </div>
+          </section>
         </div>
       </section>
 
       {/* Live Topic Ticker Band */}
       <section
-        className="ticker-band overflow-hidden border-y border-[#11161a]/10 bg-white py-3"
+        className="border-y border-ink/12 bg-white"
         aria-label={dict.a11y.topicTicker}
       >
-        <div className="ticker-track">
-          {tickerDouble.length ? (
-            tickerDouble.map((it, idx) => (
-              <button
-                key={`${it.keyword}-${idx}`}
-                type="button"
-                onClick={() => onSearchTopic(it.keyword)}
-                className="inline-flex cursor-pointer items-center gap-2.5 border-none bg-transparent px-4 font-mono text-[12px] font-medium text-[#3f4b54] transition-colors hover:text-[#1f4be6]"
-              >
-                <span>{it.keyword}</span>
-                <span className="tabular rounded-full bg-[#f4f5f1] px-2 py-0.5 text-[10.5px] font-semibold text-[#5a6670]">
-                  {formatNumber(it.doc_freq, lang)}
-                </span>
-                <span className="text-[#11161a]/25" aria-hidden="true">
-                  /
-                </span>
-              </button>
-            ))
+        <div className="mx-auto flex max-w-[1320px] items-center gap-2 px-[clamp(16px,3vw,40px)] py-3">
+          <span className="shrink-0 pr-2 text-sm font-semibold text-ink">{dict.a11y.topicTicker}</span>
+          {tickerKeywords.length ? (
+            <div className="topic-viewport scroll-strip min-w-0 flex-1 overflow-x-auto">
+              <div className={tickerKeywords.length > 1 ? "topic-track" : "flex w-max"}>
+                {[false, true].slice(0, tickerKeywords.length > 1 ? 2 : 1).map((copy) => (
+                  <div
+                    key={String(copy)}
+                    aria-hidden={copy || undefined}
+                    className={copy ? "topic-copy gap-2 pr-2" : "flex gap-2 pr-2"}
+                  >
+                    {tickerKeywords.map((it) => (
+                      <button
+                        key={it.keyword}
+                        type="button"
+                        tabIndex={copy ? -1 : undefined}
+                        onMouseDown={copy ? (event) => event.preventDefault() : undefined}
+                        onClick={() => onSearchTopic(it.keyword)}
+                        className="inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-ink/10 bg-mineral px-3 text-[13px] font-medium text-ink-secondary transition-colors hover:border-accent hover:text-accent"
+                      >
+                        <span>{it.keyword}</span>
+                        <span className="tabular rounded-md bg-[#f1f4ee] px-2 py-0.5 text-[10.5px] font-semibold text-[#4c6259]">
+                          {formatNumber(it.doc_freq, lang)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            </div>
           ) : (
-            <span className="px-6 font-mono text-[12px] text-[#5a6670]">
+            <span className="px-6 font-mono text-[12px] text-[#4c6259]">
               {dict.common.loadingTopics}
             </span>
           )}

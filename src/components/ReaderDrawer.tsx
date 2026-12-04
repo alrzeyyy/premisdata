@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { translatePaperRequest } from "@/lib/api";
+import { Modal } from "./Modal";
 import { I18N, formatDate, formatMessage } from "@/lib/i18n";
 import type { LanguageCode, PaperItem, TranslateResponse, UILang } from "@/lib/types";
 import { DomainPill, MathText } from "./BrandMark";
@@ -26,6 +27,7 @@ export function ReaderDrawer({
   onCachedTranslation,
   onClose,
   onCopyCite,
+  notice,
 }: {
   paper: PaperItem | null;
   uiLang: UILang;
@@ -33,6 +35,7 @@ export function ReaderDrawer({
   onCachedTranslation: (cacheKey: string, res: TranslateResponse) => void;
   onClose: () => void;
   onCopyCite: (paper: PaperItem) => void;
+  notice: string;
 }) {
   const dict = I18N[uiLang];
   const [targetLang, setTargetLang] = useState<LanguageCode>(uiLang);
@@ -76,27 +79,20 @@ export function ReaderDrawer({
   const dir = targetLang !== "en" && translated?.rtl ? "rtl" : undefined;
 
   return (
-    <>
-      <div
-        onClick={onClose}
-        className="fixed inset-0 z-[70] bg-[#11161a]/45 backdrop-blur-xs"
-        aria-hidden="true"
-      />
-      <aside
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="readerTitle"
-        className="animate-drawer-responsive fixed inset-x-0 bottom-0 z-[80] flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-[22px] border border-[#11161a]/12 bg-white shadow-[var(--shadow-lg)] md:inset-y-0 md:right-0 md:left-auto md:max-h-none md:w-[min(640px,100vw)] md:rounded-none md:border-l"
-      >
+    <Modal
+      labelledBy="readerTitle"
+      onClose={onClose}
+      className="fixed border border-ink/12 bg-white text-ink shadow-[var(--shadow-lg)] animate-drawer-responsive inset-x-0 top-auto bottom-0 m-0 max-h-[92dvh] w-full max-w-none flex-col overflow-hidden rounded-t-[18px] open:flex md:inset-y-0 md:right-0 md:left-auto md:h-dvh md:max-h-none md:w-[min(620px,100vw)] md:rounded-none"
+    >
         <div
-          className="mx-auto mt-2.5 mb-0.5 block h-1 w-11 rounded-full bg-[#11161a]/22 md:hidden"
+          className="mx-auto mt-2.5 mb-0.5 block h-1 w-11 rounded-md bg-[#152922]/22 md:hidden"
           aria-hidden="true"
         />
 
-        <div className="flex items-center justify-between gap-3 border-b border-[#11161a]/10 px-6 py-[18px]">
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#5a6670]">
+        <div className="flex items-center justify-between gap-3 border-b border-[#152922]/10 px-4 py-2.5 sm:px-6 sm:py-4">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[#4c6259]">
             <DomainPill domain={paper.domain} lang={uiLang} />
-            <span className="rounded-full border border-[#11161a]/10 bg-[#f4f5f1] px-2.5 py-0.5 font-semibold text-[#3f4b54]">
+            <span className="rounded-md border border-[#152922]/10 bg-[#f1f4ee] px-2.5 py-0.5 font-semibold text-[#344b42]">
               {paper.primary_category}
             </span>
             <span>{formatDate(paper.published_at, uiLang)}</span>
@@ -104,14 +100,14 @@ export function ReaderDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="h-[34px] cursor-pointer rounded-full border border-[#11161a]/22 bg-white px-[13px] font-mono text-[12px] font-semibold text-[#11161a] transition-colors hover:border-[#11161a] hover:bg-[#11161a] hover:text-white"
+            className="min-h-11 shrink-0 cursor-pointer rounded-md border border-[#152922]/22 bg-white px-[13px] font-mono text-[12px] font-semibold text-[#152922] transition-colors hover:border-[#152922] hover:bg-[#152922] hover:text-white"
           >
             {dict.reader.close}
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#11161a]/10 bg-[#f4f5f1] px-6 py-3">
-          <span className="font-mono text-[11.5px] font-medium tracking-[0.04em] text-[#5a6670]">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#152922]/10 bg-[#f1f4ee] px-4 py-2 sm:px-6">
+          <span className="font-mono text-[11.5px] font-medium tracking-[0.04em] text-[#4c6259]">
             {dict.reader.translateLabel}
           </span>
           <div className="flex items-center gap-2.5">
@@ -121,8 +117,8 @@ export function ReaderDrawer({
                 setFailed(false);
                 setTargetLang(e.target.value as LanguageCode);
               }}
-              aria-label="Paper translation language"
-              className="h-8 cursor-pointer rounded-full border border-[#11161a]/15 bg-white px-3 text-[12.5px] font-medium text-[#11161a]"
+              aria-label={dict.reader.translateLabel}
+              className="h-10 cursor-pointer rounded-md border border-[#152922]/15 bg-white px-3 text-[12.5px] font-medium text-[#152922]"
             >
               {READER_LANGUAGES.map((l) => (
                 <option key={l.code} value={l.code}>
@@ -131,35 +127,41 @@ export function ReaderDrawer({
               ))}
             </select>
             {statusText && (
-              <span className="font-mono text-[11px] font-semibold text-[#1f4be6]">
+              <span role="status" className="text-[12px] font-semibold text-accent">
                 {statusText}
               </span>
             )}
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 pt-6 pb-8">
+        <div
+          role="region"
+          aria-label={dict.reader.abstract}
+          tabIndex={0}
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-5 pb-6 sm:px-6 focus-visible:outline-offset-[-2px]"
+        >
           <MathText
             as="h2"
+            id="readerTitle"
             text={displayTitle}
             dir={dir}
-            className="m-0 mb-3 font-serif text-[clamp(1.38rem,2vw,1.8rem)] leading-[1.24] font-medium text-[#11161a]"
+            className="m-0 mb-3 font-heading text-[clamp(2rem,1.5rem+1.5vw,2.8rem)] leading-[1.04] [overflow-wrap:anywhere] font-medium text-[#152922]"
           />
 
-          <div className="mb-3.5 text-[13.5px] text-[#3f4b54]">{paper.authors.join(", ")}</div>
+          <div className="mb-3.5 text-[13.5px] text-[#344b42]">{paper.authors.join(", ")}</div>
 
           <div className="mb-[22px] flex flex-wrap gap-1.5">
             {paper.categories.map((c) => (
               <span
                 key={c}
-                className="rounded-full border border-[#11161a]/10 bg-[#f4f5f1] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#3f4b54]"
+                className="rounded-md border border-[#152922]/10 bg-[#f1f4ee] px-2.5 py-0.5 font-mono text-[11px] font-semibold text-[#344b42]"
               >
                 {c}
               </span>
             ))}
           </div>
 
-          <div className="mb-2 font-mono text-[11px] font-semibold tracking-[0.1em] text-[#1f4be6] uppercase">
+          <div className="mb-2 font-mono text-[11px] font-semibold tracking-[0.1em] text-[#196449] uppercase">
             {dict.reader.abstract}
           </div>
 
@@ -167,15 +169,17 @@ export function ReaderDrawer({
             as="p"
             text={displayAbstract}
             dir={dir}
-            className="m-0 mb-7 text-[15px] leading-[1.78] text-[#11161a]"
+            className="m-0 mb-7 text-[15px] leading-[1.78] text-[#152922]"
           />
 
-          <div className="flex flex-wrap gap-2.5 border-t border-[#11161a]/10 pt-5">
+        </div>
+        <div className="flex flex-wrap gap-2 border-t border-ink/12 bg-mineral px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6">
+            {notice && <p role="status" className="m-0 basis-full text-sm font-medium text-ink-secondary">{notice}</p>}
             <a
               href={paper.pdf_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex h-11 items-center justify-center gap-2 rounded-full border border-[#11161a] bg-[#11161a] px-5 text-[14px] font-semibold text-white no-underline transition-colors hover:border-[#1f4be6] hover:bg-[#1f4be6]"
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-md border border-[#152922] bg-[#152922] px-3 text-[13px] sm:px-5 font-semibold text-white no-underline transition-colors hover:border-[#196449] hover:bg-[#196449]"
             >
               <span>{dict.reader.openPdf}</span>
               <span aria-hidden="true">↗</span>
@@ -184,20 +188,18 @@ export function ReaderDrawer({
               href={paper.abs_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex h-11 items-center justify-center rounded-full border border-[#11161a]/22 bg-white px-5 text-[14px] font-semibold text-[#11161a] no-underline transition-colors hover:border-[#11161a] hover:bg-[#e9ece5]"
+              className="inline-flex h-11 items-center justify-center rounded-md border border-[#152922]/22 bg-white px-3 text-[13px] sm:px-5 font-semibold text-[#152922] no-underline transition-colors hover:border-[#152922] hover:bg-[#e2ebe2]"
             >
               {dict.reader.sourcePage}
             </a>
             <button
               type="button"
               onClick={() => onCopyCite(paper)}
-              className="inline-flex h-11 cursor-pointer items-center justify-center rounded-full border border-[#11161a]/22 bg-white px-5 text-[14px] font-semibold text-[#11161a] transition-colors hover:border-[#11161a] hover:bg-[#e9ece5]"
+              className="inline-flex h-11 cursor-pointer items-center justify-center rounded-md border border-[#152922]/22 bg-white px-3 text-[13px] sm:px-5 font-semibold text-[#152922] transition-colors hover:border-[#152922] hover:bg-[#e2ebe2]"
             >
               {dict.reader.copyCite}
             </button>
-          </div>
         </div>
-      </aside>
-    </>
+    </Modal>
   );
 }

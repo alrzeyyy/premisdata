@@ -8,6 +8,7 @@ import {
   getArxivRss,
   getArxivSubcategoriesRange,
   getArxivYearly,
+  searchArxivArchive,
   translatePaperRequest,
   type ArxivRssResponse,
   type SubcategoriesRangeResponse,
@@ -16,6 +17,7 @@ import { ARXIV_SUBCATEGORIES } from "@/lib/arxiv-categories";
 import { I18N, domainLabel } from "@/lib/i18n";
 import {
   DOMAIN_COLORS,
+  type ArchiveSearchResponse,
   type ChartType,
   type DomainFilter,
   type DomainKey,
@@ -26,7 +28,7 @@ import {
   type UILang,
   type WeeklyTrendsResponse,
 } from "@/lib/types";
-import { BrandEmblem } from "./BrandMark";
+import { BrandLogo } from "./BrandMark";
 import { CatalogSection } from "./CatalogSection";
 import { ExitDigestModal } from "./ExitDigestModal";
 import { FloatingNav, type SectionId } from "./FloatingNav";
@@ -51,11 +53,25 @@ export function PremisDashboard() {
 
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [archiveMode, setArchiveMode] = useState(false);
+  const [archiveSearch, setArchiveSearch] = useState({ query: "", attempt: 0 });
+  const [archiveResult, setArchiveResult] = useState<{
+    key: string;
+    data: ArchiveSearchResponse | null;
+  } | null>(null);
   const [category, setCategory] = useState("");
   const [sort, setSort] = useState<PaperSort>("relevance");
   const [page, setPage] = useState(1);
   const limit = 10;
+  const archiveParams = archiveMode && archiveSearch.query
+    ? new URLSearchParams({
+      q: archiveSearch.query, domain, category, sort, page: String(page),
+    }).toString()
+    : "";
+  const archiveKey = `${archiveParams}:${archiveSearch.attempt}`;
+  const currentArchive = archiveResult?.key === archiveKey && archiveParams ? archiveResult : null;
 
+  const [rssFailed, setRssFailed] = useState(false);
   const [rssData, setRssData] = useState<ArxivRssResponse | null>(null);
   const [yearlyData, setYearlyData] = useState<WeeklyTrendsResponse | null>(null);
   const [subcategoriesRange, setSubcategoriesRange] =
@@ -215,7 +231,7 @@ export function PremisDashboard() {
     }, 3500);
 
     const onMouseLeave = (e: MouseEvent) => {
-      if (!armed || e.clientY > 6) return;
+      if (!armed || e.clientY > 6 || document.querySelector("dialog[open]")) return;
       if (sessionStorage.getItem("premis_exit_seen") === "1") return;
       setExitOpen((prevOpen) => {
         if (prevOpen) return prevOpen;
@@ -231,14 +247,10 @@ export function PremisDashboard() {
     };
   }, []);
 
-  // Keyboard shortcuts (/ and Esc)
+  // Search shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (activePaper) setActivePaper(null);
-        else if (exitOpen) setExitOpen(false);
-        return;
-      }
+      if (activePaper || exitOpen) return;
       const tag = document.activeElement?.tagName;
       if (e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
         e.preventDefault();
@@ -260,6 +272,7 @@ export function PremisDashboard() {
 
   // Fetch paginated RSS catalog + aggregated stats from server cache
   useEffect(() => {
+    if (archiveMode) return;
     const controller = new AbortController();
     getArxivRss({
       domain,
@@ -272,16 +285,31 @@ export function PremisDashboard() {
     })
       .then((res) => {
         setBannerMsg("");
+        setRssFailed(false);
         setRssData(res);
       })
       .catch((err: Error) => {
         if (err.name === "AbortError") return;
-        setBannerMsg(`${I18N[langRef.current].common.loadError} ${err.message}`);
+        setRssFailed(true);
+        setBannerMsg(I18N[langRef.current].common.loadError);
       });
     return () => {
       controller.abort();
     };
-  }, [domain, category, debouncedQuery, sort, page]);
+  }, [archiveMode, domain, category, debouncedQuery, sort, page]);
+
+  useEffect(() => {
+    if (!archiveParams) return;
+    const controller = new AbortController();
+    searchArxivArchive(archiveParams, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setArchiveResult({ key: archiveKey, data });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setArchiveResult({ key: archiveKey, data: null });
+      });
+    return () => controller.abort();
+  }, [archiveParams, archiveKey]);
 
   // Fetch yearly or monthly arXiv totals for all 3 domains so scope pills & chart stay in sync
   useEffect(() => {
@@ -299,7 +327,7 @@ export function PremisDashboard() {
       .then((res) => setYearlyData(res))
       .catch((err: Error) => {
         if (err.name === "AbortError") return;
-        setBannerMsg(`${I18N[langRef.current].common.loadError} ${err.message}`);
+        setBannerMsg(I18N[langRef.current].common.loadError);
       });
     return () => {
       controller.abort();
@@ -418,9 +446,10 @@ export function PremisDashboard() {
     return domain === "all" ? all : all.filter((a) => a.primary_domain === domain);
   }, [rssData, domain]);
 
-  const pagedPapers = useMemo(() => rssData?.papers ?? [], [rssData]);
-  const totalFiltered = rssData?.pagination.total ?? 0;
-  const totalPages = rssData?.pagination.total_pages ?? 1;
+  const catalogData = archiveMode ? currentArchive?.data : rssData;
+  const pagedPapers = useMemo(() => catalogData?.papers ?? [], [catalogData]);
+  const totalFiltered = catalogData?.pagination.total ?? null;
+  const totalPages = catalogData?.pagination.total_pages ?? 1;
 
   // Batch translation when UI is in Indonesian
   useEffect(() => {
@@ -485,11 +514,21 @@ export function PremisDashboard() {
   };
 
   const applySearch = (kw: string, scrollToCatalog = false) => {
-    const clean = kw.trim();
+    const clean = archiveMode ? kw.trim().slice(0, 200) : kw.trim();
     setQuery(clean);
     setDebouncedQuery(clean);
+    if (archiveMode) submitArchiveSearch(clean);
     setPage(1);
     if (scrollToCatalog) smoothScrollTo("#catalog", -88);
+  };
+
+  const submitArchiveSearch = (value: string) => {
+    const clean = value.trim();
+    setArchiveSearch((previous) => ({
+      query: /[\p{L}\p{N}]/u.test(clean) ? clean : "",
+      attempt: previous.attempt + 1,
+    }));
+    setPage(1);
   };
 
   const copyCitation = (paper: PaperItem) => {
@@ -513,6 +552,8 @@ export function PremisDashboard() {
     setTimeout(() => searchInputRef.current?.focus(), 420);
   };
 
+  const footerTopic = overview?.top_topic?.keyword;
+
   return (
     <>
       <a
@@ -521,12 +562,10 @@ export function PremisDashboard() {
           e.preventDefault();
           smoothScrollTo("#mainContent", -88);
         }}
-        className="fixed -top-24 left-4 z-[120] rounded-[10px] bg-[#11161a] px-4 py-2.5 text-[13px] font-semibold text-white no-underline transition-[top] duration-200 focus:top-4"
+        className="fixed -top-24 left-4 z-[120] rounded-[10px] bg-[#152922] px-4 py-2.5 text-[13px] font-semibold text-white no-underline transition-[top] duration-200 focus:top-4"
       >
         {dict.a11y.skip}
       </a>
-
-      <div className="grain-layer" aria-hidden="true" />
 
       <FloatingNav
         lang={lang}
@@ -556,7 +595,6 @@ export function PremisDashboard() {
           tickerKeywords={rssData?.trackedKeywords ?? []}
           onSelectDomain={selectDomain}
           onSearchTopic={(kw) => applySearch(kw, true)}
-          onNavigate={navigateToHash}
         />
 
         <SpotlightReel
@@ -568,7 +606,6 @@ export function PremisDashboard() {
             if (exitOpen) setExitOpen(false);
             setActivePaper(paper);
           }}
-          onScrollToY={(y) => smoothScrollTo(y, 0)}
         />
 
         <TrendsSuite
@@ -615,6 +652,10 @@ export function PremisDashboard() {
           searchInputRef={searchInputRef}
           domain={domain}
           query={query}
+          recentStatus={rssFailed ? "error" : rssData ? "ready" : "loading"}
+          archiveMode={archiveMode}
+          archiveQuery={archiveParams ? archiveSearch.query : ""}
+          archiveStatus={!archiveParams ? "idle" : !currentArchive ? "loading" : currentArchive.data ? "ready" : "error"}
           category={category}
           sort={sort}
           page={page}
@@ -625,11 +666,22 @@ export function PremisDashboard() {
           categories={scopedCategories.items}
           authors={scopedAuthors}
           translations={translations}
-          isTranslatingBatch={isTranslatingBatch}
           onQueryChange={(val) => {
             setQuery(val);
-            setPage(1);
+            if (!archiveMode) setPage(1);
           }}
+          onArchiveModeChange={(enabled) => {
+            setArchiveMode(enabled);
+            if (enabled) {
+              const clean = query.trim().slice(0, 200);
+              setQuery(clean);
+              submitArchiveSearch(clean);
+            } else {
+              setDebouncedQuery(query.trim());
+              setPage(1);
+            }
+          }}
+          onArchiveSubmit={() => submitArchiveSearch(query)}
           onClearSearch={() => applySearch("")}
           onCategoryChange={(cat) => {
             setCategory(cat);
@@ -640,7 +692,6 @@ export function PremisDashboard() {
             setPage(1);
           }}
           onClearDomain={() => selectDomain("all")}
-          onToggleLang={toggleLanguage}
           onPageChange={(p) => {
             setPage(p);
             smoothScrollTo("#catalog", -88);
@@ -655,111 +706,34 @@ export function PremisDashboard() {
         />
       </main>
 
-      {/* Footer */}
-      <footer className="border-t border-[#11161a]/10 bg-white pt-14 pb-10">
-        <div className="mx-auto grid w-full max-w-[1320px] grid-cols-1 gap-10 px-[clamp(16px,3vw,40px)] md:grid-cols-[1.1fr_1.4fr]">
+      <footer className="border-t border-white/10 bg-ink text-white">
+        <div className="mx-auto flex max-w-[1320px] flex-col gap-6 px-[clamp(16px,3vw,40px)] py-8 sm:flex-row sm:items-center sm:justify-between md:py-10">
           <div>
             <a
               href="#home"
-              onClick={(e) => {
-                e.preventDefault();
+              onClick={(event) => {
+                event.preventDefault();
                 navigateToHash("#home");
               }}
-              className="inline-flex items-center gap-2.5 text-[#11161a] no-underline"
+              className="block w-36 rounded-sm focus-visible:outline-[#bbebc8]"
             >
-              <BrandEmblem />
-              <span className="font-mono text-[12.5px] font-semibold tracking-[0.14em]">
-                PREMISDATA
-              </span>
+              <span className="block invert"><BrandLogo /></span>
             </a>
-            <p className="mt-3.5 mb-0 max-w-[42ch] text-[13.5px] leading-[1.65] text-[#5a6670]">
-              {dict.footer.note}
-            </p>
+            <p className="mt-3 max-w-[46ch] text-sm text-white/80">{dict.footer.description}</p>
           </div>
-
-          <div className="grid grid-cols-2 gap-6 sm:grid-cols-3">
-            <div className="flex flex-col gap-2">
-              <span className="mb-1 font-mono text-[11px] font-semibold tracking-[0.1em] text-[#5a6670] uppercase">
-                {dict.footer.sections}
+          {footerTopic && (
+            <button
+              type="button"
+              onClick={() => applySearch(footerTopic, true)}
+              className="group flex w-full min-w-0 cursor-pointer items-center justify-between gap-5 rounded-lg border border-[#bbebc8]/30 bg-white/5 px-4 py-3 text-left text-[#bbebc8] transition-colors hover:bg-white/10 focus-visible:outline-[#bbebc8] sm:w-auto sm:max-w-[45%]"
+            >
+              <span className="min-w-0">
+                <span className="block text-xs text-white/75">{dict.footer.popularTopic}</span>
+                <strong className="block text-lg [overflow-wrap:anywhere]">{footerTopic}</strong>
               </span>
-              {SECTIONS.map((sec) => {
-                const labelMap: Record<SectionId, string> = {
-                  home: dict.nav.overview,
-                  spotlight: dict.nav.highlights,
-                  trends: dict.nav.trends,
-                  catalog: dict.nav.catalog,
-                };
-                return (
-                  <a
-                    key={sec}
-                    href={`#${sec}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigateToHash(`#${sec}`);
-                    }}
-                    className="text-[13.5px] font-medium text-[#3f4b54] no-underline transition-colors hover:text-[#1f4be6]"
-                  >
-                    {labelMap[sec]}
-                  </a>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <span className="mb-1 font-mono text-[11px] font-semibold tracking-[0.1em] text-[#5a6670] uppercase">
-                {dict.footer.fields}
-              </span>
-              {(["cs", "math", "stat"] as const).map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  onClick={() => selectDomain(d, "catalog")}
-                  className="cursor-pointer border-none bg-transparent p-0 text-left text-[13.5px] font-medium text-[#3f4b54] transition-colors hover:text-[#1f4be6]"
-                >
-                  {dict.domains[d]}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <span className="mb-1 font-mono text-[11px] font-semibold tracking-[0.1em] text-[#5a6670] uppercase">
-                {dict.footer.tools}
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!activePaper) setExitOpen(true);
-                }}
-                className="cursor-pointer border-none bg-transparent p-0 text-left text-[13.5px] font-medium text-[#3f4b54] transition-colors hover:text-[#1f4be6]"
-              >
-                {dict.footer.openDigest}
-              </button>
-              <button
-                type="button"
-                onClick={toggleLanguage}
-                className="cursor-pointer border-none bg-transparent p-0 text-left text-[13.5px] font-medium text-[#3f4b54] transition-colors hover:text-[#1f4be6]"
-              >
-                {dict.footer.switchLang}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="mx-auto mt-10 flex w-full max-w-[1320px] flex-wrap items-center justify-between gap-4 border-t border-[#11161a]/10 px-[clamp(16px,3vw,40px)] pt-6 text-[12.5px] text-[#5a6670]">
-          <span>{dict.footer.copyright}</span>
-          <span className="flex flex-wrap items-center gap-4 font-mono text-[11.5px]">
-            <span className="inline-flex items-center gap-1.5">
-              <i className="inline-block h-2 w-2 rounded-full bg-[#1f4be6]" /> CS
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <i className="inline-block h-2 w-2 rounded-full bg-[#b8610a]" />{" "}
-              <em className="not-italic">{dict.domains.math}</em>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <i className="inline-block h-2 w-2 rounded-full bg-[#0b7a67]" />{" "}
-              <em className="not-italic">{dict.domains.stat}</em>
-            </span>
-          </span>
+              <span aria-hidden="true" className="shrink-0 text-xl transition-transform group-hover:translate-x-1">&#8594;</span>
+            </button>
+          )}
         </div>
       </footer>
 
@@ -777,6 +751,7 @@ export function PremisDashboard() {
         }}
         onClose={() => setActivePaper(null)}
         onCopyCite={copyCitation}
+        notice={toastMsg}
       />
 
       <ExitDigestModal
@@ -791,9 +766,9 @@ export function PremisDashboard() {
         }}
       />
 
-      {toastMsg && (
+      {toastMsg && !activePaper && (
         <div
-          className="fixed right-4 bottom-[calc(80px+env(safe-area-inset-bottom))] left-4 z-[95] rounded-full bg-[#11161a] px-[18px] py-[11px] text-center text-[13px] font-medium text-white shadow-[var(--shadow-lg)] md:right-6 md:bottom-6 md:left-auto"
+          className="fixed right-4 bottom-[calc(80px+env(safe-area-inset-bottom))] left-4 z-[95] rounded-md bg-[#152922] px-[18px] py-[11px] text-center text-[13px] font-medium text-white shadow-[var(--shadow-lg)] md:right-6 md:bottom-6 md:left-auto"
           role="status"
           aria-live="polite"
         >

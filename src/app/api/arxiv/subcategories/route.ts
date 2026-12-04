@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ARXIV_SUBCATEGORIES, getSubcategoriesByDomain } from "@/lib/arxiv-categories";
+import { fetchArxivQuery, isArxivQueryRateLimited } from "@/lib/arxiv-query";
 import type { CategoryStat, DomainFilter, DomainKey } from "@/lib/types";
-
-const ARXIV_API_BASE = "https://export.arxiv.org/api/query";
-const MIN_DELAY_MS = 3300; // Strict >= 3.3s between requests to respect arXiv rate limit
 
 interface CachedSubcat {
   fetchedAt: number;
@@ -12,13 +10,6 @@ interface CachedSubcat {
 
 const subcatCache = new Map<string, CachedSubcat>();
 const activeJobs = new Map<string, Promise<void>>();
-let lastFetchTimestamp = 0;
-let queueChain: Promise<void> = Promise.resolve();
-let globalCooldownUntil = 0;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function lastDayOfMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -61,53 +52,21 @@ async function scheduleRateLimitedFetch(
   fromStr: string,
   toStr: string
 ): Promise<{ ok: boolean; count: number; rateLimited: boolean }> {
-  let result = { ok: false, count: 0, rateLimited: false };
-
-  queueChain = queueChain.then(async () => {
-    const now = Date.now();
-    const waitForRate = Math.max(0, lastFetchTimestamp + MIN_DELAY_MS - now);
-    const waitForCooldown = Math.max(0, globalCooldownUntil - now);
-    const totalWait = Math.max(waitForRate, waitForCooldown);
-    if (totalWait > 0) {
-      await sleep(totalWait);
-    }
-
-    lastFetchTimestamp = Date.now();
-    const url = `${ARXIV_API_BASE}?search_query=cat:${encodeURIComponent(
-      code
-    )}+AND+submittedDate:[${fromStr}+TO+${toStr}]&start=0&max_results=1`;
-
-    try {
-      const res = await fetch(url, {
-        headers: {
-          "User-Agent": "PREMISDATA-ArXivRadar/1.0 (Rate-Limited Subcategory Counter)",
-        },
-        cache: "no-store",
-      });
-
-      if (res.status === 429 || res.status === 503) {
-        // Back off 15s globally to avoid getting suspended
-        globalCooldownUntil = Date.now() + 15000;
-        result = { ok: false, count: 0, rateLimited: true };
-        return;
-      }
-
-      if (!res.ok) {
-        result = { ok: false, count: 0, rateLimited: false };
-        return;
-      }
-
-      const xml = await res.text();
-      const match = xml.match(/<opensearch:totalResults[^>]*>(\d+)<\/opensearch:totalResults>/i);
-      const count = match ? Number.parseInt(match[1], 10) : 0;
-      result = { ok: true, count, rateLimited: false };
-    } catch {
-      result = { ok: false, count: 0, rateLimited: false };
-    }
-  });
-
-  await queueChain;
-  return result;
+  try {
+    const { status, xml } = await fetchArxivQuery(new URLSearchParams({
+      search_query: `cat:${code} AND submittedDate:[${fromStr} TO ${toStr}]`,
+      start: "0",
+      max_results: "1",
+    }));
+    const match = xml.match(/<opensearch:totalResults[^>]*>(\d+)<\/opensearch:totalResults>/i);
+    return {
+      ok: Boolean(match),
+      count: match ? Number.parseInt(match[1], 10) : 0,
+      rateLimited: status === 429 || status === 503,
+    };
+  } catch {
+    return { ok: false, count: 0, rateLimited: false };
+  }
 }
 
 function startBackgroundPrefetch(
@@ -206,7 +165,7 @@ export async function GET(request: NextRequest) {
     status: allReady ? "ready" : "preparing",
     readyCount,
     totalCount,
-    rateLimited: Date.now() < globalCooldownUntil,
+    rateLimited: isArxivQueryRateLimited(),
     items,
   });
 }
